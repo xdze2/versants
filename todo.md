@@ -408,14 +408,81 @@ real basemap data is present:
   far (not fully ruled out — every screenshot so far has the selected
   river's blue tube geometry covering a large fraction of the visible
   terrain).
-- Next step: a minimal standalone three.js test page (same geometry-build +
-  material code, manual OrbitControls, no app chrome around it) loading
-  one known-good baked JSON directly, to isolate this from the app's camera/
-  selection/lighting-interaction code and get a clean top-down, unobstructed
-  view. Also worth trying: temporarily swap in a synthetic high-contrast
-  checkerboard as `basemapData` to see unambiguously whether *any* image
-  detail reaches the screen, before spending more time on the real IGN
-  texture specifically.
+- [x] **Root cause found and fixed** (two separate bugs, both in
+      `catalog_3d.js`):
+      1. **Color space.** `basemapData[bo]/255` (raw sRGB-gamma-encoded bytes
+         off a 2D canvas read of the decoded JPEG) was pushed straight into
+         the top mesh's vertex-color `Float32BufferAttribute`. three.js
+         r159 has `ColorManagement` on by default and expects vertex colors
+         in linear space — feeding it sRGB bytes directly reads as darker/
+         desaturated, exactly the reported "flat tan/grey, no visible
+         detail" symptom. Fixed with a `srgbToLinear()` helper applied to
+         each basemap channel before it goes into `tCol`. (The RAMP()
+         hypsometric-fallback palette has the same theoretical bug but was
+         left alone — it's a hand-picked constant palette already tuned by
+         eye against the old, buggy render, and the corruption is far less
+         visible on its narrow tan/grey stops than on real photo-like
+         basemap color.)
+      2. **Stream-tube scale.** `TubeGeometry`'s radius used
+         `WORLD_SCALE * 0.002` — `WORLD_SCALE` is the *whole study area's*
+         bbox max dimension (all of the Pyrenees), not the current terrain
+         block's own size. For a ~150 km-wide study area this gave every
+         river a ~300 m tube radius regardless of the valley's actual
+         scale, burying most of the visible terrain under giant blue slabs
+         (confirmed by screenshot — this alone was enough to make the
+         surface underneath unreadable even before the color-space bug).
+         Fixed to scale off the local block's own `W`/`H` (already computed
+         per-block for the heightmap grid) instead of the global constant.
+      Verified via a scripted Puppeteer/CDP session against a real baked
+      terrain file with basemap data (`COURDEAU0000002000907013`, Neste de
+      Rioumajou): stream tubes now read as rivers instead of slabs, and a
+      close-up shot shows real IGN-texture color variation (vegetation
+      tones, contour-consistent shading) on the terrain surface — not the
+      flat tan/grey from before. Full test suite still green (143 passed).
+      Screenshots: `scratchpad/after_fix3.png` (wide shot, fixed tube
+      scale) and `scratchpad/zoomed.png` (close-up, basemap color visible).
+
+## 3f. 3D view: orbit-drag broken on Firefox, and confusing on no-terrain rivers
+
+Found in manual testing right after 3e's fix landed — two separate rotation
+issues in `catalog_3d.js`, neither related to the texture bug above:
+
+- [x] **Firefox: dragging didn't rotate the camera at all.** The
+      `pointerdown` handler never called `e.preventDefault()`. On Chrome this
+      is harmless, but Firefox can respond to an un-prevented mousedown on a
+      canvas by starting its own native drag/text-selection gesture, which
+      then stops delivering `pointermove` events to the page for the rest of
+      that gesture — so orbiting silently did nothing past the first pixel.
+      Chromium-only testing (headless Chrome screenshots, all session so far)
+      never caught this since Chrome doesn't have the behavior. Fixed by
+      adding `e.preventDefault()` in the `pointerdown` handler; also added
+      `touch-action: none` on `#cv3d` (`catalog_html.py`) for the same class
+      of issue on touch/trackpad. Verified: scripted drags in Chrome still
+      orbit correctly (no regression), and the root cause (missing
+      preventDefault) is a well-documented Firefox-specific divergence for
+      pointer-driven drag controls on canvas elements.
+- [x] **No baked terrain → orbiting looked broken, not just inactive.** Once
+      Firefox could drag again, testing surfaced a separate, real UX
+      confusion: for a river with no baked terrain, the 3D view is just a
+      flat footprint/centreline with no relief — dragging still ran the full
+      orbit math every frame, but with nothing but a flat plane to look at,
+      rotating it is visually indistinguishable from doing nothing. Fixed by
+      tracking a `hasTerrain` flag (set once `fetchTerrain()` resolves) and:
+      gating the `pointerdown` orbit-start on it (no-op instead of a
+      not-visibly-doing-anything drag), and swapping the bottom-right hint
+      text from "drag to orbit · scroll to zoom" to "no 3D terrain for this
+      river yet" (new `updateOrbitHint()`, new `.tip3d-disabled` style in
+      `catalog_html.py`) so the reason is visible without having to spot the
+      smaller existing note inside the infobox card. Also removed an
+      unrelated local shadowing of the same `hasTerrain` name inside
+      `renderInfobox` (harmless, but confusing next to the new outer one) by
+      having it reuse the outer flag instead of recomputing its own.
+      Verified: a known no-terrain river (`COURDEAU0000002000894629`, la
+      Garonne) — drag before/after screenshots are pixel-identical (orbit
+      correctly inert) and the hint text/class flip confirmed via a headless
+      DOM check; a terrain-backed river (Neste de Rioumajou) still orbits
+      and zooms normally, no regression. Full test suite still green (143
+      passed) — JS-only change, not exercised by pytest.
 
 **Not started at all: bringing the custom vector style into the 3D
 texture.** Discussed briefly this session — rather than fighting MapTiler's

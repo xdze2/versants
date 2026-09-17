@@ -160,6 +160,10 @@ window._catalogInitGeo = function (data, root, meta, labelsEl, esc, focusOn, ini
     const terrainCache = {};   // id -> payload | 'missing' | Promise
     const builtBlocks = {};    // id -> THREE.Group already added to scene
 
+    function srgbToLinear(c) {
+      return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    }
+
     function hypsometricRamp() {
       const stops = [
         [0.00, [0.86, 0.88, 0.79]], [0.25, [0.90, 0.90, 0.82]],
@@ -282,8 +286,20 @@ window._catalogInitGeo = function (data, root, meta, labelsEl, esc, focusOn, ini
           const shade = 0.45 + 0.55 * shadeT[gi];
           let col;
           if (basemapData) {
+            // basemapData comes straight off a 2D canvas read of the decoded
+            // JPEG, i.e. gamma-encoded sRGB bytes. three.js r152+ expects
+            // vertex-color attributes in linear space (ColorManagement is on
+            // by default) - feeding it sRGB bytes directly reads as darker/
+            // desaturated ("flat tan/grey"), which is exactly the bug this
+            // fixes. The RAMP() hypsometric fallback below is a hand-picked
+            // constant palette already tuned by eye against the (buggy)
+            // render, so it's left as-is rather than also converted.
             const bo = gi * 4;
-            col = [basemapData[bo] / 255, basemapData[bo + 1] / 255, basemapData[bo + 2] / 255];
+            col = [
+              srgbToLinear(basemapData[bo] / 255),
+              srgbToLinear(basemapData[bo + 1] / 255),
+              srgbToLinear(basemapData[bo + 2] / 255),
+            ];
           } else {
             col = RAMP(normT[gi]);
           }
@@ -357,7 +373,12 @@ window._catalogInitGeo = function (data, root, meta, labelsEl, esc, focusOn, ini
           const pts = line.map(([u, v]) => new THREE.Vector3(
             (u - 0.5) * W, sampleY(u, v) + centreY + lift, (v - 0.5) * H));
           const curve = new THREE.CatmullRomCurve3(pts);
-          const tube = new THREE.TubeGeometry(curve, Math.max(8, pts.length * 3), WORLD_SCALE * 0.002, 6, false);
+          // radius scales off this block's own footprint (W/H), not
+          // WORLD_SCALE (the whole study area's bbox) - using the global
+          // scale here made every stream tube ~300m wide regardless of the
+          // valley's actual size, burying the terrain surface under giant
+          // blue slabs.
+          const tube = new THREE.TubeGeometry(curve, Math.max(8, pts.length * 3), Math.max(W, H) * 0.002, 6, false);
           group.add(new THREE.Mesh(tube, streamMat));
         }
 
@@ -457,6 +478,8 @@ window._catalogInitGeo = function (data, root, meta, labelsEl, esc, focusOn, ini
     }
 
     let currentId = null;
+    let hasTerrain = false;  // orbiting a flat footprint with no relief reads
+                              // as "rotation is broken" - gate the drag instead
     function flyTo(shot) {
       flightFrom.pos.copy(camPos);
       flightFrom.target.copy(camTarget);
@@ -492,6 +515,8 @@ window._catalogInitGeo = function (data, root, meta, labelsEl, esc, focusOn, ini
 
       fetchTerrain(id).then((payload) => {
         if (currentId !== id) return;  // superseded by a later click
+        hasTerrain = !(payload === 'missing' || !payload);
+        updateOrbitHint();
         if (payload === 'missing' || !payload) {
           loadingEl.hidden = true;
           const shot = shotFor(id);
@@ -520,7 +545,6 @@ window._catalogInitGeo = function (data, root, meta, labelsEl, esc, focusOn, ini
       stats.push(['upstream', nUp ? nUp + ' rivers' : 'headwater']);
       if (n.area_km2) stats.push(['area', (+n.area_km2) + ' km²']);
       if (n.pfafstetter) stats.push(['pfafstetter', esc(n.pfafstetter)]);
-      const hasTerrain = payload && payload !== 'missing';
       if (hasTerrain) stats.push(['relief', payload.meta.z_min.toFixed(0) + '–' + payload.meta.z_max.toFixed(0) + ' m']);
       const statsHtml = stats.map(([k, v]) =>
         '<span class="stat"><span class="v">' + v + '</span>' +
@@ -558,7 +582,16 @@ window._catalogInitGeo = function (data, root, meta, labelsEl, esc, focusOn, ini
     let dragDist = 0;
     {
       let down = false, px0 = 0, py0 = 0;
-      cv.addEventListener('pointerdown', e => { down = true; px0 = e.clientX; py0 = e.clientY; dragDist = 0; });
+      // preventDefault on pointerdown matters on Firefox specifically: without
+      // it, Firefox can start its own native drag/text-selection gesture on
+      // the canvas, which stops delivering pointermove events to us mid-drag
+      // (orbiting silently does nothing past the first pixel). Chrome doesn't
+      // need this, which is why the bug wasn't caught by Chromium-only testing.
+      cv.addEventListener('pointerdown', e => {
+        if (!hasTerrain) return;  // flat footprint, nothing to reveal by orbiting
+        e.preventDefault();
+        down = true; px0 = e.clientX; py0 = e.clientY; dragDist = 0;
+      });
       addEventListener('pointerup', () => { down = false; });
       addEventListener('pointermove', e => {
         if (!down) return;
@@ -604,6 +637,12 @@ window._catalogInitGeo = function (data, root, meta, labelsEl, esc, focusOn, ini
     tip.className = 'tip3d';
     tip.textContent = 'drag to orbit · scroll to zoom';
     wrap.appendChild(tip);
+    function updateOrbitHint() {
+      tip.textContent = hasTerrain
+        ? 'drag to orbit · scroll to zoom'
+        : 'no 3D terrain for this river yet';
+      tip.classList.toggle('tip3d-disabled', !hasTerrain);
+    }
 
     // ---- north compass: a fixed screen-space gizmo. Rather than derive the
     // screen angle algebraically from the orbit azimuth (easy to get a sign

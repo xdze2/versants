@@ -164,7 +164,7 @@ ol.labels {{ list-style: none; margin: 0; padding: 0; min-width: 0; }}
   position: relative; width: 100%; height: {map_h}px; background: #eae4d6;
   overflow: hidden;
 }}
-#cv3d {{ display: block; width: 100%; height: 100%; }}
+#cv3d {{ display: block; width: 100%; height: 100%; touch-action: none; }}
 #loading3d {{
   position: absolute; inset: 0; display: flex; align-items: center;
   justify-content: center; background: #eae4d6; color: #8a8068; font-size: 12.5px;
@@ -173,6 +173,10 @@ ol.labels {{ list-style: none; margin: 0; padding: 0; min-width: 0; }}
 #map3d .tip3d {{
   position: absolute; right: 10px; bottom: 8px; font-size: 10.5px; color: #8a8068;
   opacity: .75; pointer-events: none;
+}}
+#map3d .tip3d.tip3d-disabled {{
+  color: #6b6154; opacity: .95; background: rgba(234,228,214,.9);
+  padding: 2px 6px; border-radius: 3px;
 }}
 #map3d .compass3d {{
   position: absolute; left: 10px; top: 10px; width: 44px; height: 44px;
