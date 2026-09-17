@@ -329,7 +329,7 @@ sites instead of siblings in one tree.
       terrain_dir)` helpers (mirroring the existing `_load_troncons_gdf`-style
       helpers already in `cli.py`) and have both commands call them.
 
-## 3e. Custom basemap style: 2D done, 3D still broken (found this session)
+## 3e. Custom basemap style: 2D wiring done, then found broken; 3D fixed (found this session)
 
 Goal (see `app_requirements.md` §2/§3 and `app_design.md`'s "Basemap texture"
 section): a custom, free, outdoor-style basemap, shared between the 2D map
@@ -356,6 +356,25 @@ first style — every subsequent `setStyle()` call (e.g. the basemap radio)
 instead fires `'styledata'` (and `isStyleLoaded()` is unreliable right at
 that event, so don't gate on it either). Missing this meant every basemap
 switch silently wiped the river overlay/mask and never redrew them.
+
+**Correction (this session): "2D done" above was wrong — the custom style
+doesn't actually work, and this whole live-client-side approach is being
+retired.** Rebuilt a 2D-map page locally (`catalog-forest` without
+`--terrain-dir`) and screenshotted it with Puppeteer against a real
+`localhost` server: the custom style's `style.json` request 403s
+(`Key usage restricted`, same result as a plain `curl` against the API
+directly), and MapLibre's failure handling for that is worse than "falls
+back to IGN" — the map column renders as a **blank gray box**, no error
+shown, no basemap at all. The production GitHub Pages origin was never
+separately confirmed to be allow-listed either. Underlying decision, made
+this session: querying a key-gated tile/style API client-side is the wrong
+shape for a static site regardless of the origin-restriction outcome —
+MapTiler's free-tier terms also don't permit baking/redistributing tiles,
+so this path can't become an offline bake without a paid tier. Retiring the
+MapTiler radio options (custom style and OSM-via-MapTiler) in favor of
+extending `render/basemap.py`'s existing per-catchment IGN bake
+(`fetch_basemap_rgb`, already used for the 3D texture) to the 2D map too —
+see item 3g below.
 
 **3D terrain texture: still broken, root cause not yet found.** Not part of
 this fix — `catalog_3d.js`/`render/basemap.py` still bake from the key-free
@@ -496,6 +515,46 @@ behind getting the *existing* IGN-texture-on-3D-terrain pipeline actually
 visible first (the bug above), since there's no point building a second,
 more complex baking path on top of a rendering step that's already not
 working for the simpler case.
+
+## 3g. Bake the 2D basemap offline too, drop live MapTiler calls (new, this session)
+
+Per 3e's correction: replace the 2D map's live client-side MapTiler/IGN
+fetches with a per-catchment offline bake, mirroring the 3D texture's
+existing `render/basemap.py` pipeline — same source (key-free IGN Plan
+WMTS), same `(rows, cols, bounds)`-grid shape, published as a static file
+fetched lazily on river selection (like `terrain.json` already is), not a
+live per-pageview API call.
+
+- [ ] Decide the baked image's format/delivery: a plain raster image (PNG/
+      JPEG) with a georeferencing transform alongside it (reusing
+      `fetch_basemap_rgb`'s output almost as-is), served as a MapLibre
+      `image`/`raster` source clipped to the river's own bbox — simplest,
+      closest to what already exists for 3D.
+- [ ] Extend (or reuse) `basemap.py`'s per-river bake to run for every river
+      with a catchment polygon, not just ones getting a 3D `terrain.json` —
+      confirm the "one valley" area range gating (`catalog.py`'s
+      `_VALLEY_AREA_*`) is the right scope for this too, or whether the 2D
+      map wants a wider range than the 3D view does.
+- [ ] Wire a `--basemap-2d` (or similar) precompute flag / output directory,
+      published under `docs/` next to `docs/terrain/`.
+- [ ] Update `catalog_map.js`: drop `OSM_STYLE`/`CUSTOM_STYLE_URL` and the
+      MapTiler-key-gated radio options entirely; fetch the per-river baked
+      image on selection and add/remove it as a MapLibre raster source,
+      same lazy lifecycle `catalog_3d.js` already uses for `terrain.json`.
+      Decide whether IGN Plan (still live, key-free) stays as a fallback
+      basemap for panning outside the selected catchment's baked extent, or
+      whether the 2D view becomes capped to the catchment bbox like the 3D
+      view already is.
+- [ ] Update `catalog_html.py`: remove `_maptiler_api_key`/
+      `_MAPTILER_STYLE_ID`/`MAPTILER_VERSION`-osm-radio wiring, the
+      `maptiler.secret` file convention, and the now-unused `MAPLIBRE_VERSION`
+      CDN script tag's dependency on a key existing (MapLibre itself stays —
+      still needed to render vector river layers over the baked raster).
+- [ ] Re-verify catchment masking (`paintMask`) still works against a baked
+      raster source instead of a live tile layer — should be unaffected
+      (mask is a separate fill layer), but confirm with a screenshot.
+- [ ] `app_design.md`'s "Basemap texture" section already describes this
+      plan (updated this session) — keep it in sync as this lands.
 
 ## 4. Full-Pyrenees / multi-root batch run
 

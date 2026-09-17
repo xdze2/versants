@@ -41,7 +41,7 @@ The browser only ever reads static JSON/HTML/JS and draws.
 | Vector geo data               | `geopandas` / `shapely`                  | Reading WFS/GeoParquet, dissolving polygons, geometry ops. |
 | Raster / DEM                 | `rasterio` + `pysheds`                   | Standard hydrology raster stack; pysheds gives D8 flow routing + watershed delineation. |
 | Published output             | Static HTML + vanilla JS, no framework   | No backend requirement; a build step, not a running app. Revisit once the UI spec (tree/map/3D shell) has stopped moving — see "Open question" below. |
-| 2D map                       | Leaflet + IGN/MapTiler tile layers       | Lightweight; interim off-the-shelf tiles, not the custom outdoor style requirements calls for — see "Basemap texture — current status" below. |
+| 2D map                       | MapLibre GL JS + IGN/MapTiler layers     | Vector-capable (a custom style needs client-side rendering); current basemap sources are interim, not the shared offline-baked texture requirements calls for — see "Basemap texture — current status" below. |
 | 3D terrain view               | three.js (from CDN at view time)         | Only mainstream option for in-browser WebGL with no plugins. |
 | Site hosting                  | GitHub Pages, serving `docs/`            | Free, static, matches "no backend" requirement. |
 
@@ -72,8 +72,8 @@ framework-agnostic JSON the shell fetches, so the choice stays swappable.
 | IGN BD TOPO® v3, `troncon_hydrographique` | Stream segments: geometry, flow direction, Strahler order, `cours_d_eau` id, nature/fictif flags | Géoplateforme WFS 2.0, or a bulk local dump (GeoParquet) for repeated runs |
 | IGN BD TOPO® v3, `bassin_versant_topographique` | Pre-computed drainage-basin polygons, keyed to a watercourse | Same WFS, bulk dump |
 | Copernicus GLO-30 DEM | ~30 m global elevation, for catchment delineation and 3D terrain | Public unauthenticated AWS S3 bucket `copernicus-dem-30m` (1°×1° COG tiles, plain HTTPS, no key, no rate limit) |
-| IGN Plan IGN (WMTS) | Basemap texture, for the 2D Leaflet map (live tiles) and baked into the 3D terrain block (fetched once, offline) — interim choice, see "Basemap texture — current status" below | Key-free WMTS endpoint, Web Mercator tile grid |
-| MapTiler (`streets-v2` raster) | Alternate 2D basemap (OSM-based); interim, see "Basemap texture — current status" below | Free tier, needs an origin-restricted API key |
+| IGN Plan IGN (WMTS) | Basemap texture: live tiles for the 2D map today, baked once offline into the 3D terrain block; being extended to a per-catchment offline bake for 2D too — see "Basemap texture — current status" below | Key-free WMTS endpoint, Web Mercator tile grid, French government open data (redistribution-safe) |
+| MapTiler (custom vector style + `streets-v2` raster) | Alternate 2D basemap options, live client-side — being retired, see "Basemap texture — current status" below | Free tier, needs an origin-restricted API key; ToS does not permit baking/redistributing tiles |
 
 A local bulk dump (GeoParquet) is the standard input for pipeline runs, not
 live WFS paging — faster, reproducible, and avoids re-fetching identical data
@@ -312,53 +312,75 @@ orbit/pan/zoom.
 
 `app_requirements.md`'s actual requirement is a **custom, free, outdoor-style
 basemap**, shared between the 2D map and the 3D terrain texture, both masked
-to the catchment boundary. Not implemented yet — no custom style exists. What
-is in place today is interim, picked to get *a* working tile layer while the
-real style is worked out:
+to the catchment boundary. Still not implemented — no custom style exists,
+and the current 2D approach is being retired in favor of the 3D texture's
+offline-bake pattern (below), not built out further.
 
-- **2D Leaflet map** (`catalog_map.js`): two off-the-shelf raster layers,
-  radio-selectable — IGN Plan (key-free WMTS,
-  `data.geopf.fr/wmts?...PLANIGNV2`) as the default, and an OSM-based layer
-  via **MapTiler** (`api.maptiler.com/maps/streets-v2`) as the alternative.
-  The MapTiler layer needs a free, origin-restricted API key
-  (`MAPTILER_API_KEY` env var or a gitignored `maptiler.secret` file at the
-  repo root — see `catalog_html.py::_maptiler_api_key`); the radio option is
-  omitted from the page entirely when no key is configured, so there's no
-  broken layer to fall back on. Directly hotlinking
-  `tile.openstreetmap.org` (the first thing tried) does not work reliably —
-  OSM's tile server actively blocks/rate-limits third-party production
-  traffic; CARTO's basemap tiles, tried next, now also require a free API
-  key as of an Aug 2026 policy change (previously key-free).
-- **3D terrain texture** (`render/basemap.py`, baked offline): fetches the
-  same key-free IGN Plan WMTS tiles, mosaics and warps them onto the
-  heightmap grid. Wired into `terrain_precompute.py`'s `--basemap` flag, but
-  every currently-baked `docs/terrain/*.json` file is missing its `basemap`
-  key — the batch silently failed for all 51 rivers on some prior run
-  (broad `except Exception` in `fetch_basemap_rgb`, logged as a warning and
-  skipped rather than raised); a direct call to the same function outside
-  the batch succeeds, so this looks like a transient/rate-limit issue, not a
-  code bug — needs a re-run to confirm and produce real textures.
+- **2D map** (`catalog_map.js`, ported from Leaflet to **MapLibre GL JS**
+  so a vector style can render client-side): today offers three
+  radio-selectable basemaps, all fetched live, client-side, per pageview —
+  IGN Plan (key-free WMTS, `data.geopf.fr/wmts?...PLANIGNV2`), an OSM-based
+  raster layer via MapTiler (`api.maptiler.com/maps/streets-v2`), and a
+  MapTiler Cloud **custom vector style** (hand-designed, an outdoor look),
+  the last two needing a free, origin-restricted API key (`MAPTILER_API_KEY`
+  env var or a gitignored `maptiler.secret` file at the repo root — see
+  `catalog_html.py::_maptiler_api_key`). **This live client-side approach is
+  broken by design, not just untested**: the custom style's `style.json`
+  request 403s from any origin MapTiler's key config doesn't allow-list
+  (confirmed against the real key from `localhost` — the production
+  GitHub Pages origin was never separately verified either), and on failure
+  MapLibre neither falls back to IGN nor shows an error — the map column
+  just renders as a blank gray box. Even where the key does resolve,
+  MapTiler's free-tier terms don't permit baking/redistributing their tiles
+  as static files, so this path can't become an offline bake without a paid
+  tier. Decision: **retire the MapTiler radio options** (custom style and
+  OSM-via-MapTiler) and bake IGN Plan IGN for the 2D map too, the same way
+  the 3D texture already does — see next point. IGN is French government
+  open data (key-free, redistribution-safe), so this drops the last
+  client-side third-party API key from the page entirely.
+- **3D terrain texture** (`render/basemap.py`, baked offline): fetches
+  key-free IGN Plan WMTS tiles, mosaics and warps them onto the heightmap
+  grid, wired into `terrain_precompute.py`'s `--basemap` flag. Fixed as of
+  the sRGB/tube-scale/orbit-drag pass (commit `1d8c771`) — bakes now
+  produce correct textures; earlier missing-`basemap`-key batches need a
+  re-run to pick up real textures (was a transient/rate-limit failure, not
+  a code bug).
+- **Planned: per-catchment offline 2D bake.** Extend `basemap.py`'s
+  approach (already keyed by `(rows, cols, bounds)`, same as the 3D
+  heightmap grid) to also bake a basemap image per river with a catchment
+  polygon, published as a static file the 2D map fetches on selection —
+  mirroring how `terrain.json` is fetched lazily today. This removes the
+  live per-pageview WMTS/MapTiler calls from the 2D map, matches the 3D
+  view's already-offline model, and is a bounded per-river artifact (like
+  `terrain.json`), not a whole-study-area tile pyramid — the "self-hosted
+  full-Pyrenees pyramid" option below stays set aside. Not yet started;
+  needs deciding whether the 2D map keeps live IGN WMTS as a fallback for
+  panning outside the baked catchment extent, or is capped to the
+  catchment's own bbox like the 3D view already is.
 - **Catchment masking** (`catalog_map.js::paintMask`) only applies in the 2D
   view today; the 3D view has no equivalent — a selected valley's 3D block
   currently shows the full baked tile extent, not clipped to the catchment
   boundary.
-- The two views' basemaps are neither the same *style* (generic IGN/OSM
-  raster vs. a to-be-designed outdoor style) nor, in the 3D case, reliably
-  present at all — "shared style across 2D and 3D" (per requirements) has
-  not been started.
+- The two views' basemaps are still neither the same *style* (IGN raster
+  vs. a to-be-designed outdoor look) nor on one shared code path yet —
+  "shared style across 2D and 3D" (per requirements) has not been started,
+  though baking both from the same IGN source (once the 2D bake above
+  lands) is a step toward it.
 
 Options considered for the real custom style, not yet decided between:
 a hosted vector-style editor (MapTiler Cloud / Mapbox Studio) exported as
-either a MapLibre GL vector style (requires swapping Leaflet for MapLibre GL
-JS, since Mapbox/MapTiler styles are vector, not raster) or as raster XYZ
-tiles (drop-in `L.tileLayer` replacement, no library swap, but loses live
-style editing); or a free/keyless open stack (OpenFreeMap's vector tiles +
-Maputnik's open-source style editor + a MapLibre GL port) with no ongoing
-account/quota management. Self-hosting a pre-baked tile pyramid was also
-considered and set aside for now: full-Pyrenees coverage up to a
-trail-usable zoom (~z14) is roughly 500 MB–1 GB as static files (PMTiles or
-plain XYZ), which fits the static-site architecture but is a separate,
-sizeable effort or a further phase.
+raster XYZ tiles baked offline (keeps the "no live third-party call" property
+the 2D bake above establishes, at the cost of losing live style editing in
+production); or a free/keyless open stack (OpenFreeMap's vector tiles +
+Maputnik's open-source style editor), baked to raster offline the same way.
+A live MapTiler vector style client-side is off the table now, per the
+paragraph above — not a redistribution-safe or reliably-available option.
+Self-hosting a pre-baked tile pyramid was also considered and stays set
+aside: full-Pyrenees coverage up to a trail-usable zoom (~z14) is roughly
+500 MB–1 GB as static files (PMTiles or plain XYZ) — fits the static-site
+architecture but is a separate, sizeable effort against the per-catchment
+bake above, which only needs to cover the (much smaller) set of actual
+catchment extents.
 
 ## Per-valley hand-curated overrides
 
