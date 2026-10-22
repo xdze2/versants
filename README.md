@@ -3,6 +3,8 @@
 **Catalogue des vallées des Pyrénées** — an atlas for exploring the Pyrenees
 one valley at a time, built from open topographic and hydrographic data.
 
+**Live app: <https://xdze2.github.io/versants/>**
+
 ## Vision
 
 The Pyrenees are not a flat map — they're a highly folded territory made of
