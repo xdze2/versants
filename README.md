@@ -38,6 +38,26 @@ elevation and map data.
 
 ![Gave de Lutour — 3D terrain block, IGN basemap draped over a DEM heightmap](docs/images/lutour_3d_preview.png)
 
+## New direction: the fractured map
+
+Valley-by-valley navigation shows one catchment at a time, which hides
+what makes the range hard to read: which valleys you can walk between and
+which only meet far downstream. A **fractured map** shows a whole river
+system on one sheet instead. The catchment is treated as an elastic
+material and **cracked open along its ridges**. The road-free side valleys
+(walk-in *leaves*) stay rigid, the valley floors stretch, and each cracked
+ridge stays joined only where water flows across it. A col that a road or
+an easy path crosses becomes a spring drawn across the crack. Each part gets
+the map style that suits it: the roaded valley floors are drawn as a car
+map (roads by class, towns), the leaves as a hiking map (relief, contours,
+vegetation, paths by difficulty, summits, lakes, huts).
+
+![la Neste — fractured map: car map in the valley floors, hiking map in the walk-in valleys, cols as springs across the cracks](docs/images/neste_fracture_map.jpg)
+
+Prototype on la Neste; notes in
+[logs/2026-12-10_poster_fracture_map.md](logs/2026-12-10_poster_fracture_map.md).
+Next step: the same map for the whole Pyrenees.
+
 ## How it's built, in one paragraph
 
 IGN's BD TOPO stream-segment layer is rolled up into a graph of whole rivers
@@ -58,3 +78,7 @@ This repository is being rebuilt from scratch around the minimal scope
 captured in those two documents, after an earlier, messier exploration phase
 established what was worth keeping: the river-graph catalog, the DEM
 catchment pipeline, and the 3D terrain view.
+
+The fractured map above is now the main direction: river posters built
+from the leaf/junction partition of each catchment, to be scaled from one
+river to the whole range.

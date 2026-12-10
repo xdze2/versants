@@ -1,0 +1,197 @@
+"""Map-style layers for the fractured map: car map for the junction land, hiking map for the leaves.
+
+* **Land cover**: ESA WorldCover 2021 (10 m, public COG on S3), cropped to
+  the bbox once and cached. Classes: 10 tree, 20 shrub, 30 grass, 40 crop,
+  50 built-up, 60 bare/rock, 70 snow/ice, 80 water, 90 wetland, 100 moss.
+* **Features** (OSM): places (town / village / hamlet), mountain huts, named
+  lakes. Roads, paths and peaks come from :mod:`.leaves` / :mod:`.access`.
+* **Textures** on a Lambert-93 grid: :func:`hiking_texture` (vegetation x
+  relief + contours) and :func:`carmap_texture` (flat, built-up areas,
+  forest and water only).
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+import geopandas as gpd
+import numpy as np
+from rasterio.transform import Affine
+from scipy import ndimage
+from shapely.geometry import Point
+
+from .access import _overpass
+
+logger = logging.getLogger(__name__)
+
+_WC_URL = ("https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/"
+           "ESA_WorldCover_10m_2021_v200_{tile}_Map.tif")
+WC_CLASSES = (10, 20, 30, 40, 50, 60, 70, 80, 90, 95, 100)
+
+
+def fetch_worldcover(bbox, cache_dir: Path = Path("data/raw/worldcover")) -> Path:
+    """WorldCover crop of ``bbox`` (WGS84), cached as a GeoTIFF."""
+    import math
+
+    import rasterio
+    from rasterio.windows import from_bounds
+
+    w, s, e, n = bbox
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    dest = cache_dir / f"wc_{w}_{s}_{e}_{n}.tif"
+    if dest.exists():
+        return dest
+    lat0, lon0 = 3 * math.floor(s / 3), 3 * math.floor(w / 3)
+    if 3 * math.floor(n / 3) != lat0 or 3 * math.floor(e / 3) != lon0:
+        raise NotImplementedError("bbox spans several WorldCover tiles")
+    tile = f"{'N' if lat0 >= 0 else 'S'}{abs(lat0):02d}{'E' if lon0 >= 0 else 'W'}{abs(lon0):03d}"
+    with rasterio.open("/vsicurl/" + _WC_URL.format(tile=tile)) as src:
+        win = from_bounds(w, s, e, n, transform=src.transform).round_offsets().round_lengths()
+        arr = src.read(1, window=win)
+        prof = src.profile | {"width": arr.shape[1], "height": arr.shape[0],
+                              "transform": src.window_transform(win)}
+    with rasterio.open(dest, "w", **prof) as dst:
+        dst.write(arr, 1)
+    logger.info("worldcover %s -> %s %s", tile, dest, arr.shape)
+    return dest
+
+
+def fetch_features(bbox, cache_dir: Path = Path("data/raw/osm")) -> dict[str, gpd.GeoDataFrame]:
+    """Places, mountain huts and named lakes (as points) in ``bbox``."""
+    w, s, e, n = (round(v, 4) for v in bbox)
+    bb = f"{s},{w},{n},{e}"
+    q = f"""[out:json][timeout:240];
+(
+  node["place"~"^(town|village|hamlet)$"]["name"]({bb});
+  node["tourism"~"^(alpine_hut|wilderness_hut)$"]({bb});
+  way["tourism"~"^(alpine_hut|wilderness_hut)$"]({bb});
+  way["natural"="water"]["name"]({bb});
+  relation["natural"="water"]["name"]({bb});
+);
+out tags center;"""
+    payload = _overpass(q, cache_dir / f"features_{w}_{s}_{e}_{n}.json")
+    places, huts, lakes = [], [], []
+    for el in payload.get("elements", []):
+        tags = el.get("tags", {})
+        if "lon" in el:
+            lon, lat = el["lon"], el["lat"]
+        elif "center" in el:
+            lon, lat = el["center"]["lon"], el["center"]["lat"]
+        else:
+            continue
+        g = Point(lon, lat)
+        name = tags.get("name")
+        if "place" in tags:
+            places.append({"name": name, "kind": tags["place"], "geometry": g})
+        elif "tourism" in tags:
+            ele = tags.get("ele")
+            huts.append({"name": name, "kind": tags["tourism"], "ele": ele, "geometry": g})
+        elif tags.get("natural") == "water":
+            lakes.append({"name": name, "geometry": g})
+    mk = lambda r: gpd.GeoDataFrame(r, geometry="geometry", crs=4326)  # noqa: E731
+    out = {"places": mk(places), "huts": mk(huts), "lakes": mk(lakes)}
+    logger.info("features: %s", {k: len(v) for k, v in out.items()})
+    return out
+
+
+# -------------------------------------------------------------------- rasters
+
+
+def _grid(bounds_km, px_km):
+    w, s, e, n = bounds_km
+    Wd = int(np.ceil((e - w) / px_km))
+    Hd = int(np.ceil((n - s) / px_km))
+    tr_m = Affine(px_km * 1000, 0, w * 1000, 0, -px_km * 1000, n * 1000)
+    return (Hd, Wd), tr_m, Affine(px_km, 0, w, 0, -px_km, n)
+
+
+def relief(dem_path: Path, bounds_km, px_km: float = 0.025):
+    """DEM on the L93 grid and a soft relief shade in [0, 1]. Returns (z, shade, affine_km)."""
+    import rasterio
+    from rasterio.warp import Resampling, reproject
+
+    from ..render.hillshade import compose_relief, shaded_relief
+
+    shape, tr_m, tr_km = _grid(bounds_km, px_km)
+    z = np.full(shape, np.nan, np.float32)
+    with rasterio.open(dem_path) as src:
+        reproject(rasterio.band(src, 1), z, dst_transform=tr_m, dst_crs="EPSG:2154",
+                  resampling=Resampling.bilinear, dst_nodata=np.nan)
+    d = px_km * 1000
+    hs, sl, _c, _s = shaded_relief(z, dx=d, dy=d, sun_azimuth=315, sun_altitude=40, shade_gain=1.2)
+    rel = np.nan_to_num(compose_relief(hs, sl, zenith_weight=0.45), nan=1.0)
+    return np.nan_to_num(z, nan=0.0), rel, tr_km
+
+
+def landcover(wc_path: Path, bounds_km, px_km: float = 0.025, smooth_px: float = 1.0) -> np.ndarray:
+    """WorldCover classes on the L93 grid, de-speckled (per-class blur + argmax)."""
+    import rasterio
+    from rasterio.warp import Resampling, reproject
+
+    shape, tr_m, _ = _grid(bounds_km, px_km)
+    lc = np.zeros(shape, np.uint8)
+    with rasterio.open(wc_path) as src:
+        reproject(rasterio.band(src, 1), lc, dst_transform=tr_m, dst_crs="EPSG:2154",
+                  resampling=Resampling.mode, dst_nodata=0)
+    if smooth_px:
+        score = np.stack([ndimage.gaussian_filter((lc == c).astype(np.float32), smooth_px) for c in WC_CLASSES])
+        lc = np.array(WC_CLASSES, np.uint8)[score.argmax(0)]
+    return lc
+
+
+def _contours(rgb, z, contour_m, index_m):
+    zs = ndimage.gaussian_filter(z, 1.5)
+    for step, dark, alpha in ((contour_m, (0.55, 0.38, 0.22), 0.40), (index_m, (0.48, 0.30, 0.15), 0.70)):
+        lv = np.floor(zs / step)
+        edge = np.zeros(lv.shape, bool)
+        edge[:, 1:] |= lv[:, 1:] != lv[:, :-1]
+        edge[1:] |= lv[1:] != lv[:-1]
+        rgb[edge] = (1 - alpha) * rgb[edge] + alpha * np.array(dark)
+    return rgb
+
+
+# hiking map: vegetation, shaded
+HIKE = {
+    10: (0.70, 0.84, 0.60),  # forest
+    20: (0.83, 0.90, 0.70),  # shrub / heath
+    30: (0.94, 0.95, 0.84),  # grassland, pasture
+    40: (0.96, 0.94, 0.82),  # crops
+    50: (0.86, 0.80, 0.78),  # built-up
+    60: (0.89, 0.87, 0.84),  # rock, scree
+    70: (0.97, 0.98, 1.00),  # snow, ice
+    80: (0.60, 0.79, 0.93),  # water
+    90: (0.78, 0.90, 0.88),  # wetland
+    95: (0.70, 0.84, 0.60),
+    100: (0.90, 0.92, 0.84),  # moss / lichen
+}
+# car map: flat, only towns, forest, water
+CAR = {c: (0.975, 0.965, 0.935) for c in WC_CLASSES} | {
+    10: (0.90, 0.94, 0.85), 50: (0.95, 0.83, 0.79), 80: (0.68, 0.84, 0.95), 70: (0.99, 0.99, 1.0),
+}
+
+
+def _paint(lc, pal):
+    lut = np.ones((256, 3))
+    for c, col in pal.items():
+        lut[c] = col
+    return lut[lc]
+
+
+def hiking_texture(z, rel, lc, *, contour_m=100.0, index_m=500.0, rock_hatch=True):
+    rgb = _paint(lc, HIKE)
+    shade = 0.50 + 0.60 * rel[..., None]
+    rgb = np.clip(rgb * shade, 0, 1)
+    water = lc == 80
+    rgb[water] = HIKE[80]  # lakes stay flat
+    if rock_hatch:  # fine grey stipple on rock / scree
+        rr, cc = np.indices(lc.shape)
+        dots = ((rr % 4 == 0) & (cc % 4 == (rr // 4) % 2 * 2)) & (lc == 60)
+        rgb[dots] = rgb[dots] * 0.80
+    rgb = _contours(rgb, z, contour_m, index_m)
+    rgb[water] = HIKE[80]
+    return rgb
+
+
+def carmap_texture(lc):
+    return _paint(lc, CAR)
