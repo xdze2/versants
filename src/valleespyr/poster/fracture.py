@@ -62,6 +62,16 @@ class Partition:
     keys: list[str]  # region index -> "L<id>" or "C:<child>><parent>"
     kinds: list[str]  # walk | road | corridor
     pins: list[dict] = field(default_factory=list)  # {"xy", "kind", "pair"}
+    groups: list[int] = field(default_factory=list)  # region index -> river index (all 0 for one river)
+
+    @property
+    def region_side(self) -> np.ndarray:
+        """Region index -> side of a divide: each leaf its own, the corridors
+        of one river together (they never crack against each other)."""
+        n = len(self.keys)
+        grp = np.asarray(self.groups if self.groups else [0] * n)
+        is_corr = np.array([k == "corridor" for k in self.kinds])
+        return np.where(is_corr, n + grp, np.arange(n))
 
     @property
     def shape(self):
@@ -99,15 +109,20 @@ def build_partition(tree: LeafTree, *, cell_km: float = 0.15, min_island_cells: 
     H = int(np.ceil((y1 - miny) / h)) + 2
     tr = Affine(h, 0, x0, 0, -h, y1)
 
-    keys, kinds, shapes = [], [], []
+    river_of = getattr(tree, "river_of", {})  # older pickles: one river
+    rivers = sorted({r for r in river_of.values()})
+    gid = {r: i for i, r in enumerate(rivers)}
+    keys, kinds, shapes, groups = [], [], [], []
     for e, g in tree.corridors.items():
         keys.append(f"C:{e[0]}>{e[1]}")
         kinds.append("corridor")
         shapes.append(_km(g))
+        groups.append(gid.get(river_of.get(e[0]), 0))
     for lf in tree.leaves:
         keys.append(f"L{lf.id}")
         kinds.append(lf.kind)
         shapes.append(_km(lf.polygon))
+        groups.append(gid.get(getattr(lf, "river", None), 0))
     # corridors first, leaves drawn over them (last wins)
     lab = features.rasterize(((g, i + 1) for i, g in enumerate(shapes)), out_shape=(H, W), transform=tr,
                              fill=0, dtype=np.int32)
@@ -135,7 +150,7 @@ def build_partition(tree: LeafTree, *, cell_km: float = 0.15, min_island_cells: 
     lab = lab - 1
     logger.info("partition: %d x %d cells of %.0f m, %d regions, %d cells inside",
                 H, W, h * 1000, len(keys), int((lab >= 0).sum()))
-    return Partition(h=h, x0=x0, y1=y1, lab=lab, keys=keys, kinds=kinds)
+    return Partition(h=h, x0=x0, y1=y1, lab=lab, keys=keys, kinds=kinds, groups=groups)
 
 
 def _rasterize_lines(part: Partition, geoms_km) -> np.ndarray:
@@ -188,8 +203,8 @@ def find_pins(part: Partition, tree: LeafTree, *, roads=None, paths=None, bond_s
       divides on both sides. A crest trail zig-zagging on the divide is no
       crossing, except where trails go down both sides close together (a
       col). The catchment edge does not count as a divide, nor do
-      corridor-corridor boundaries (the junction land is one side, as it
-      never cracks: see :func:`build_mesh`). Crossings of one region pair are
+      corridor-corridor boundaries within one river (its junction land is
+      one side, as it never cracks: see :func:`build_mesh`). Crossings of one region pair are
       clustered within ``cluster_km`` and one pin is kept per cluster.
     """
     from pyproj import Transformer
@@ -202,10 +217,7 @@ def find_pins(part: Partition, tree: LeafTree, *, roads=None, paths=None, bond_s
 
     lab = part.lab
     H, W = lab.shape
-    nreg = len(part.keys)
-    # sides: each leaf on its own, all corridors together (id nreg)
-    is_corr = np.array([k == "corridor" for k in part.kinds])
-    side = np.where(lab >= 0, np.where(is_corr[np.maximum(lab, 0)], nreg, lab), -1)
+    side = np.where(lab >= 0, part.region_side[np.maximum(lab, 0)], -1)
     bnd = np.zeros(lab.shape, bool)
     for ax in (0, 1):
         a, b = (side[:-1], side[1:]) if ax == 0 else (side[:, :-1], side[:, 1:])
@@ -298,11 +310,12 @@ class Mesh:
 
 def build_mesh(part: Partition, *, pin_node_km: float = 0.45, crack_corridors: bool = False) -> Mesh:
     """Divides stay welded within ``pin_node_km`` of a tree node. With
-    ``crack_corridors`` False, corridor-corridor boundaries never crack: the
-    junction land is one continuous soft material, only divides touching a
-    leaf open. Road / path crossings do not weld: see :func:`find_ties`."""
+    ``crack_corridors`` False, corridor-corridor boundaries of one river
+    never crack: its junction land is one continuous soft material, only
+    divides touching a leaf or another river open. Road / path crossings do not weld: see :func:`find_ties`."""
     lab = part.lab
     is_corr = np.r_[np.array([k == "corridor" for k in part.kinds]), False]  # index -1 -> False
+    grp = np.r_[np.asarray(part.groups if part.groups else [0] * len(part.keys)), -1]
     H, W = lab.shape
     h = part.h
 
@@ -315,7 +328,7 @@ def build_mesh(part: Partition, *, pin_node_km: float = 0.45, crack_corridors: b
         diff = (la != lb) & (la >= 0) & (lb >= 0)
         out = same.copy()
         if not crack_corridors:
-            cc_ = diff & is_corr[la] & is_corr[lb]
+            cc_ = diff & is_corr[la] & is_corr[lb] & (grp[la] == grp[lb])
             out |= cc_
             diff = diff & ~cc_
         idx = np.nonzero(diff)
@@ -431,16 +444,16 @@ def build_mesh(part: Partition, *, pin_node_km: float = 0.45, crack_corridors: b
 
 def find_ties(mesh: Mesh, part: Partition, *, max_km: float = 0.6) -> list[dict]:
     """One tie per road/path crossing pin: the crack spring nearest the pin
-    between the same two sides (any corridor counts as the same side, as
-    corridors do not crack against each other). Returns
+    between the same two sides (the corridors of one river count as one
+    side, as they do not crack against each other). Returns
     ``{"crack": index, "pin": pin}``; the crack's target gap becomes 0 and
     its stiffness ``tie_k``: the col opens like a spring."""
     if not len(mesh.cracks):
         return []
-    is_corr = np.array([k == "corridor" for k in part.kinds])
+    rs = part.region_side
 
     def side(lbl):
-        return np.where(is_corr[lbl], -2, lbl)
+        return rs[lbl]
 
     sa, sb = side(mesh.crack_lab[:, 0]), side(mesh.crack_lab[:, 1])
     lo, hi = np.minimum(sa, sb), np.maximum(sa, sb)
@@ -465,6 +478,16 @@ def find_ties(mesh: Mesh, part: Partition, *, max_km: float = 0.6) -> list[dict]
     return ties
 
 
+def crack_gaps(mesh: Mesh, part: Partition, gap_km: float, river_gap_km: float | None = None) -> np.ndarray:
+    """Target gap per crack: ``gap_km``, or ``river_gap_km`` where the two
+    faces belong to different rivers (top-level catchments)."""
+    gaps = np.full(len(mesh.cracks), float(gap_km))
+    if river_gap_km is not None and part.groups and len(mesh.cracks):
+        grp = np.asarray(part.groups)
+        gaps[grp[mesh.crack_lab[:, 0]] != grp[mesh.crack_lab[:, 1]]] = river_gap_km
+    return gaps
+
+
 # ---------------------------------------------------------------------- solve
 
 
@@ -479,11 +502,14 @@ def _grads(rest: np.ndarray, tris: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return G, area
 
 
-def solve(mesh: Mesh, part: Partition, *, gap_km: float = 0.8, stiff_leaf: float = 30.0,
+def solve(mesh: Mesh, part: Partition, *, gap_km: float | np.ndarray = 0.8, stiff_leaf: float = 30.0,
           stiff_corridor: float = 1.0, crack_k: float = 3.0, scale_max: float = 3.0,
           leaf_rot: float = 1.0, iters: int = 60, anchor: float = 1e-4,
           ties: list[dict] | None = None, tie_k: float = 300.0) -> dict:
     """Deform the mesh: leaves ARAP, corridors ASAP, crack faces pushed ``gap_km`` apart.
+
+    ``gap_km`` is one target for every crack, or one per crack (see
+    :func:`crack_gaps`).
 
     ``leaf_rot`` < 1 damps leaf rotations toward north-up (0 = no rotation).
     ``ties`` (see :func:`find_ties`) turn some crack springs into col springs:
@@ -507,7 +533,7 @@ def solve(mesh: Mesh, part: Partition, *, gap_km: float = 0.8, stiff_leaf: float
                                                         np.r_[mesh.cracks[:, 1], mesh.cracks[:, 0]])),
                       shape=(S, N))
     kvec = np.full(S, crack_k * part.h ** 2)
-    tgt = gap_km * mesh.crack_n  # (S, 2)
+    tgt = np.broadcast_to(np.asarray(gap_km, float), (S,))[:, None] * mesh.crack_n  # (S, 2)
     for t in ties or []:
         kvec[t["crack"]] = tie_k * part.h ** 2
         tgt[t["crack"]] = 0.0
@@ -751,8 +777,9 @@ def warp_raster(mesh: Mesh, x: np.ndarray, src: np.ndarray, src_tr: Affine, out_
             srcy[flat] = sy
     sc = (srcx - src_tr.c) / src_tr.a - 0.5
     sr = (srcy - src_tr.f) / src_tr.e - 0.5
-    img = np.empty((Ho * Wo, src.shape[2]))
+    del srcx, srcy
+    img = np.empty((Ho * Wo, src.shape[2]), src.dtype)
     for ch in range(src.shape[2]):
-        img[:, ch] = ndimage.map_coordinates(src[..., ch], [sr, sc], order=1, mode="nearest")
+        img[:, ch] = ndimage.map_coordinates(src[..., ch], [sr, sc], order=1, mode="nearest", output=src.dtype)
     img[tri_id < 0] = background
     return img.reshape(Ho, Wo, -1), tri_id.reshape(Ho, Wo)

@@ -128,6 +128,7 @@ class Leaf:
     z_outlet: float | None = None
     contours: list = field(default_factory=list)  # [(level_m, geom 4326)]
     kind: str = "walk"  # walk: road-free · road: roaded side valley holding no walk leaf
+    river: str | None = None  # which river's tree it belongs to (see merge_trees)
 
 
 @dataclass
@@ -147,6 +148,44 @@ class LeafTree:
     # land in no leaf, split by the tree edge it drains straight into: the
     # valley floors and faces the branches run through, keyed (child, parent)
     corridors: dict[tuple[str, str], Any] = field(default_factory=dict)
+    # node key -> river name, for trees merged from several rivers (merge_trees);
+    # empty for a single river
+    river_of: dict[str, str] = field(default_factory=dict)
+
+
+def merge_trees(trees: dict[str, LeafTree]) -> LeafTree:
+    """Several rivers as one tree with one root per river (``root:<name>``).
+
+    The trees must come from the same conditioned grid (junction keys are
+    grid cells, so they stay unique). Leaves are renumbered; each leaf, node
+    and corridor keeps its river in ``Leaf.river`` / ``river_of``."""
+    from dataclasses import replace
+
+    leaves, nodes, paths, corridors, river_of, cats = [], {}, {}, {}, {}, []
+    for name, t in trees.items():
+        ren = {}
+        for lf in t.leaves:
+            new = replace(lf, id=len(leaves), river=name)
+            ren[f"L{lf.id}"] = f"L{new.id}"
+            leaves.append(new)
+        ren["root"] = f"root:{name}"
+
+        def k(key, ren=ren):
+            return ren.get(key, key)
+
+        for key, nd in t.nodes.items():
+            if k(key) in nodes:
+                raise ValueError(f"node {key} of {name} already in another river")
+            nd = dict(nd, children=[k(c) for c in nd["children"]])
+            if "leaf" in nd:
+                nd["leaf"] = int(k(key)[1:])
+            nodes[k(key)] = nd
+            river_of[k(key)] = name
+        paths |= {(k(a), k(b)): pts for (a, b), pts in t.paths.items()}
+        corridors |= {(k(a), k(b)): g for (a, b), g in t.corridors.items()}
+        cats.append(t.catchment)
+    return LeafTree(leaves=leaves, nodes=nodes, paths=paths, catchment=union_all(cats), corridors=corridors,
+                    river_of=river_of)
 
 
 # ------------------------------------------------------------------------ helpers

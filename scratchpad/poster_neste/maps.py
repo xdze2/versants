@@ -23,4 +23,18 @@ MAPS = {
         "out": HERE.parent / "poster_garonne",
         "page_mm": (1189, 841),
     },
+    # several rivers side by side: one tree each, merged (leaves.merge_trees)
+    "centre": {
+        "title": "Gave de Pau · Adour · Neste · Garonne",
+        "bbox": (-0.40, 42.62, 1.05, 43.27),
+        "outlets": {  # main-channel cells checked on the conditioned DEM
+            "Gave de Pau": (-0.0626, 43.0982),  # Lourdes
+            "Adour": (0.0835, 43.2460),  # Tarbes
+            "Garonne": (0.5924, 43.0788),  # Montréjeau, below the Neste
+        },
+        "names": "mixed",  # OSM names everywhere, IGN where it covers (France, west of 0.676°E)
+        "out": HERE.parent / "poster_centre",
+        "cell_km": 0.15,
+        "px_km": 0.035,  # coarser texture: the sheet is 4x the Neste
+    },
 }

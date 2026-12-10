@@ -1,6 +1,6 @@
 """Fractured map: the catchment as an elastic sheet cracked along its ridges.
 
-    uv run python scratchpad/poster_neste/run_fracture.py [map] [gap_km] [tie_k] [--rest] [--docs]
+    uv run python scratchpad/poster_neste/run_fracture.py [map] [gap_km] [tie_k] [--rest] [--docs] [--river-gap=km] [--bg=grey]
 
 tie_k: stiffness of the col springs (crack springs are 3).
 
@@ -32,6 +32,7 @@ from valleespyr.poster.access import fetch_access, fetch_peaks  # noqa: E402
 from valleespyr.poster.fracture import (  # noqa: E402
     build_mesh,
     build_partition,
+    crack_gaps,
     find_pins,
     find_ties,
     map_lines,
@@ -58,9 +59,14 @@ ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 KEY = ARGS[0] if ARGS else "neste"
 GAP = float(ARGS[1]) if len(ARGS) > 1 else 0.8
 TIE_K = float(ARGS[2]) if len(ARGS) > 2 else 5.0
+# --river-gap=<km>: wider target gap between top-level river catchments
+RIVER_GAP = next((float(a.split("=", 1)[1]) for a in sys.argv if a.startswith("--river-gap=")), None)
+# --bg=<grey 0-1>: background (and crack) colour, default white
+BG = next((float(a.split("=", 1)[1]) for a in sys.argv if a.startswith("--bg=")), 1.0)
 M = MAPS[KEY]
 OUT, BBOX = M["out"], M["bbox"]
-PX = 0.025  # km per output pixel
+PX = M.get("px_km", 0.025)  # km per output pixel
+CELL = M.get("cell_km", 0.15)  # mesh cell
 
 HALO = [pe.withStroke(linewidth=0.8, foreground=(1, 1, 1, 0.75))]
 
@@ -70,11 +76,11 @@ all_roads = fetch_roads(BBOX)
 roads = departmental(all_roads)
 access = fetch_access(BBOX)
 t0 = time.time()
-part = build_partition(tree, cell_km=0.15)
+part = build_partition(tree, cell_km=CELL)
 part.pins = find_pins(part, tree, roads=roads, paths=access["paths"])
 mesh = build_mesh(part)
 ties = find_ties(mesh, part)
-res = solve(mesh, part, gap_km=GAP, ties=ties, tie_k=TIE_K)
+res = solve(mesh, part, gap_km=crack_gaps(mesh, part, GAP, RIVER_GAP), ties=ties, tie_k=TIE_K)
 L = np.array([np.hypot(*(res["x"][mesh.cracks[t["crack"], 1]] - res["x"][mesh.cracks[t["crack"], 0]])) for t in ties])
 print(f"col springs: {len(ties)}, length p50 {np.median(L):.2f} km, max {L.max():.2f} km")
 print(f"solve done in {time.time() - t0:.1f}s")
@@ -89,11 +95,23 @@ is_leaf_reg = np.array([k != "corridor" for k in part.kinds])
 is_leaf_tri = is_leaf_reg[mesh.tri_region]
 feats = fetch_features(BBOX)
 peaks = fetch_peaks(BBOX)
-if M["names"] == "ign":  # every stream, local file
+if M["names"] in ("ign", "mixed"):  # every stream, local file (France, west of 0.676°E)
     import geopandas as gpd
+    import pandas as pd
 
     streams = gpd.read_parquet("data/raw/troncon_hydrographique_pyrenees.parquet").cx[
         BBOX[0] : BBOX[2], BBOX[1] : BBOX[3]].to_crs(4326)
+    if M["names"] == "mixed":  # OSM (named) streams where IGN has none
+        osm = fetch_waterways(BBOX).to_crs(2154)
+        ign_tree = shapely.STRtree(streams.to_crs(2154).geometry.values)
+        pts = shapely.segmentize(osm.geometry.values, 100.0)
+        coords, idx = shapely.get_coordinates(pts, return_index=True)
+        near = np.zeros(len(coords), bool)
+        near[np.unique(ign_tree.query(shapely.points(coords), predicate="dwithin", distance=150.0)[0])] = True
+        share = np.bincount(idx, weights=near, minlength=len(osm)) / np.bincount(idx, minlength=len(osm))
+        extra = osm[share < 0.5].to_crs(4326)
+        print(f"streams: {len(streams)} IGN + {len(extra)} OSM")
+        streams = pd.concat([streams[["geometry"]], extra[["geometry"]]], ignore_index=True)
 else:
     try:
         streams = fetch_waterways(BBOX)
@@ -178,7 +196,7 @@ def render(x, fname, title):
     out_tr = Affine(PX, 0, lo[0], 0, -PX, hi[1])
     shape = (int((hi[1] - lo[1]) / PX), int((hi[0] - lo[0]) / PX))
     img6, tid = warp_raster(mesh, x, tex, tex_tr, out_tr, shape, order_key=is_leaf_tri.astype(float),
-                            background=1.0)
+                            background=BG)
     leafpx = (tid >= 0) & is_leaf_tri[np.maximum(tid, 0)]
     img = np.where(leafpx[..., None], img6[..., :3], img6[..., 3:])
     del img6
@@ -287,12 +305,14 @@ def render(x, fname, title):
 
 if "--rest" in sys.argv:
     render(mesh.rest, f"{KEY}_fracture_rest.png", f"{M['title']} · carte réelle")
-render(res["x"], f"{KEY}_fracture.png", f"{M['title']} · carte fracturée (écart {GAP:g} km)")
+gap_txt = f"écart {GAP:g} km" + (f", {RIVER_GAP:g} km entre rivières" if RIVER_GAP is not None else "")
+suffix = (f"_rg{RIVER_GAP:g}" if RIVER_GAP is not None else "") + (f"_bg{BG:g}" if BG != 1.0 else "")
+render(res["x"], f"{KEY}_fracture{suffix}.png", f"{M['title']} · carte fracturée ({gap_txt})")
 with open(OUT / "fracture.pkl", "wb") as f:
-    pickle.dump({"part": part, "mesh": mesh, "res": res}, f)
+    pickle.dump({"part": part, "mesh": mesh, "res": res, "ties": ties}, f)
 if "--docs" in sys.argv:
     from PIL import Image
 
     dest = Path("docs/images") / f"{KEY}_fracture_map.jpg"
-    Image.open(OUT / f"{KEY}_fracture.png").convert("RGB").save(dest, quality=85)
+    Image.open(OUT / f"{KEY}_fracture{suffix}.png").convert("RGB").save(dest, quality=85)
     print("wrote", dest)

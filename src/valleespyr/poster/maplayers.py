@@ -31,30 +31,37 @@ WC_CLASSES = (10, 20, 30, 40, 50, 60, 70, 80, 90, 95, 100)
 
 
 def fetch_worldcover(bbox, cache_dir: Path = Path("data/raw/worldcover")) -> Path:
-    """WorldCover crop of ``bbox`` (WGS84), cached as a GeoTIFF."""
+    """WorldCover crop of ``bbox`` (WGS84), mosaicked from the 3° tiles it
+    touches, cached as a GeoTIFF."""
     import math
 
     import rasterio
-    from rasterio.windows import from_bounds
+    from rasterio.merge import merge
 
     w, s, e, n = bbox
     cache_dir.mkdir(parents=True, exist_ok=True)
     dest = cache_dir / f"wc_{w}_{s}_{e}_{n}.tif"
     if dest.exists():
         return dest
-    lat0, lon0 = 3 * math.floor(s / 3), 3 * math.floor(w / 3)
-    # last tile touched: a north / east edge exactly on a 3° line stays in the tile below
-    if 3 * (math.ceil(n / 3) - 1) != lat0 or 3 * (math.ceil(e / 3) - 1) != lon0:
-        raise NotImplementedError("bbox spans several WorldCover tiles")
-    tile = f"{'N' if lat0 >= 0 else 'S'}{abs(lat0):02d}{'E' if lon0 >= 0 else 'W'}{abs(lon0):03d}"
-    with rasterio.open("/vsicurl/" + _WC_URL.format(tile=tile)) as src:
-        win = from_bounds(w, s, e, n, transform=src.transform).round_offsets().round_lengths()
-        arr = src.read(1, window=win)
-        prof = src.profile | {"width": arr.shape[1], "height": arr.shape[0],
-                              "transform": src.window_transform(win)}
+    # tiles named by their SW corner; a north / east edge exactly on a 3° line
+    # stays in the tile below
+    lats = range(3 * math.floor(s / 3), 3 * (math.ceil(n / 3) - 1) + 1, 3)
+    lons = range(3 * math.floor(w / 3), 3 * (math.ceil(e / 3) - 1) + 1, 3)
+    tiles = [f"{'N' if la >= 0 else 'S'}{abs(la):02d}{'E' if lo >= 0 else 'W'}{abs(lo):03d}"
+             for la in lats for lo in lons]
+    srcs = [rasterio.open("/vsicurl/" + _WC_URL.format(tile=t)) for t in tiles]
+    try:
+        arr, tr = merge(srcs, bounds=(w, s, e, n), nodata=0)
+        prof = srcs[0].profile | {"width": arr.shape[2], "height": arr.shape[1], "transform": tr, "nodata": 0,
+                                  "tiled": False, "count": 1}
+        for k in ("blockxsize", "blockysize"):
+            prof.pop(k, None)
+    finally:
+        for src in srcs:
+            src.close()
     with rasterio.open(dest, "w", **prof) as dst:
-        dst.write(arr, 1)
-    logger.info("worldcover %s -> %s %s", tile, dest, arr.shape)
+        dst.write(arr[0], 1)
+    logger.info("worldcover %s -> %s %s", tiles, dest, arr.shape[1:])
     return dest
 
 
@@ -134,7 +141,8 @@ def relief(dem_path: Path, bounds_km, px_km: float = 0.025):
                   resampling=Resampling.bilinear, dst_nodata=np.nan)
     d = px_km * 1000
     hs, sl, _c, _s = shaded_relief(z, dx=d, dy=d, sun_azimuth=315, sun_altitude=40, shade_gain=1.2)
-    rel = np.nan_to_num(compose_relief(hs, sl, zenith_weight=0.45), nan=1.0)
+    rel = np.nan_to_num(compose_relief(hs, sl, zenith_weight=0.45), nan=1.0).astype(np.float32)
+    del hs, sl
     hole = ~np.isfinite(z)
     if hole.all():
         raise ValueError("DEM does not cover the grid")
@@ -167,7 +175,7 @@ def _contours(rgb, z, contour_m, index_m):
         edge = np.zeros(lv.shape, bool)
         edge[:, 1:] |= lv[:, 1:] != lv[:, :-1]
         edge[1:] |= lv[1:] != lv[:-1]
-        rgb[edge] = (1 - alpha) * rgb[edge] + alpha * np.array(dark)
+        rgb[edge] = (1 - alpha) * rgb[edge] + alpha * np.array(dark, np.float32)
     return rgb
 
 
@@ -192,7 +200,7 @@ CAR = {c: (0.975, 0.965, 0.935) for c in WC_CLASSES} | {
 
 
 def _paint(lc, pal):
-    lut = np.ones((256, 3))
+    lut = np.ones((256, 3), np.float32)
     for c, col in pal.items():
         lut[c] = col
     return lut[lc]
@@ -200,7 +208,7 @@ def _paint(lc, pal):
 
 def hiking_texture(z, rel, lc, *, contour_m=100.0, index_m=500.0, rock_hatch=True):
     rgb = _paint(lc, HIKE)
-    shade = 0.50 + 0.60 * rel[..., None]
+    shade = (0.50 + 0.60 * rel[..., None]).astype(np.float32)
     rgb = np.clip(rgb * shade, 0, 1)
     water = lc == 80
     if rock_hatch:  # fine grey stipple on rock / scree
