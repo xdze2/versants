@@ -43,7 +43,8 @@ def fetch_worldcover(bbox, cache_dir: Path = Path("data/raw/worldcover")) -> Pat
     if dest.exists():
         return dest
     lat0, lon0 = 3 * math.floor(s / 3), 3 * math.floor(w / 3)
-    if 3 * math.floor(n / 3) != lat0 or 3 * math.floor(e / 3) != lon0:
+    # last tile touched: a north / east edge exactly on a 3° line stays in the tile below
+    if 3 * (math.ceil(n / 3) - 1) != lat0 or 3 * (math.ceil(e / 3) - 1) != lon0:
         raise NotImplementedError("bbox spans several WorldCover tiles")
     tile = f"{'N' if lat0 >= 0 else 'S'}{abs(lat0):02d}{'E' if lon0 >= 0 else 'W'}{abs(lon0):03d}"
     with rasterio.open("/vsicurl/" + _WC_URL.format(tile=tile)) as src:
@@ -89,10 +90,23 @@ out tags center;"""
             huts.append({"name": name, "kind": tags["tourism"], "ele": ele, "geometry": g})
         elif tags.get("natural") == "water":
             lakes.append({"name": name, "geometry": g})
+    huts = _dedupe(huts, tol_deg=0.002)  # a hut mapped both as a node and as a building
     mk = lambda r: gpd.GeoDataFrame(r, geometry="geometry", crs=4326)  # noqa: E731
     out = {"places": mk(places), "huts": mk(huts), "lakes": mk(lakes)}
     logger.info("features: %s", {k: len(v) for k, v in out.items()})
     return out
+
+
+def _dedupe(rows: list[dict], tol_deg: float) -> list[dict]:
+    """Drop a row with the same name (or no name) as a kept one within ``tol_deg``."""
+    kept: list[dict] = []
+    for r in sorted(rows, key=lambda r: r["name"] is None):  # named ones first
+        g = r["geometry"]
+        if any((r["name"] is None or k["name"] == r["name"]) and k["geometry"].distance(g) <= tol_deg
+               for k in kept):
+            continue
+        kept.append(r)
+    return kept
 
 
 # -------------------------------------------------------------------- rasters
@@ -121,7 +135,13 @@ def relief(dem_path: Path, bounds_km, px_km: float = 0.025):
     d = px_km * 1000
     hs, sl, _c, _s = shaded_relief(z, dx=d, dy=d, sun_azimuth=315, sun_altitude=40, shade_gain=1.2)
     rel = np.nan_to_num(compose_relief(hs, sl, zenith_weight=0.45), nan=1.0)
-    return np.nan_to_num(z, nan=0.0), rel, tr_km
+    hole = ~np.isfinite(z)
+    if hole.all():
+        raise ValueError("DEM does not cover the grid")
+    if hole.any():  # outside the DEM: nearest height, not 0 m (no pile of contours at its edge)
+        _, (ir, ic) = ndimage.distance_transform_edt(hole, return_indices=True)
+        z = z[ir, ic]
+    return z, rel, tr_km
 
 
 def landcover(wc_path: Path, bounds_km, px_km: float = 0.025, smooth_px: float = 1.0) -> np.ndarray:
@@ -183,13 +203,12 @@ def hiking_texture(z, rel, lc, *, contour_m=100.0, index_m=500.0, rock_hatch=Tru
     shade = 0.50 + 0.60 * rel[..., None]
     rgb = np.clip(rgb * shade, 0, 1)
     water = lc == 80
-    rgb[water] = HIKE[80]  # lakes stay flat
     if rock_hatch:  # fine grey stipple on rock / scree
         rr, cc = np.indices(lc.shape)
         dots = ((rr % 4 == 0) & (cc % 4 == (rr // 4) % 2 * 2)) & (lc == 60)
         rgb[dots] = rgb[dots] * 0.80
     rgb = _contours(rgb, z, contour_m, index_m)
-    rgb[water] = HIKE[80]
+    rgb[water] = HIKE[80]  # lakes stay flat, no relief or contours
     return rgb
 
 

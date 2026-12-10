@@ -10,25 +10,28 @@ material and deformed:
    land). Each grid cell becomes two triangles.
 2. **Fractures.** Every boundary between two regions is a drainage divide,
    except where water crosses it (leaf outlets, junctions: the tree nodes).
-   A divide is cut open (*fractured*) unless it is **pinned**: near a tree
-   node, or where a road or an easy path (T1-T2) crosses it and reaches well
-   into both sides. Mesh nodes on a fracture are duplicated, one copy per
-   side; at a crack tip they stay shared, so cracks open like wedges.
+   A divide is cut open (*fractured*) unless it is **welded** near a tree
+   node. Mesh nodes on a fracture are duplicated, one copy per side; at a
+   crack tip they stay shared, so cracks open like wedges. Where a road or an
+   easy path (T1-T2) crosses a divide and reaches well into both sides (a
+   col), the crack gets a zero-length spring (:func:`find_ties`).
 3. **Elastic solve.** As-rigid-as-possible energy (local/global iterations),
    with leaves stiff and rigid, corridors soft and allowed to scale
    (as-similar-as-possible). Springs push the two faces of every crack apart
    by a target gap. The map expands, the corridors stretch, the leaves rotate
    and translate but keep their shape.
-4. **Render.** Any raster layer on the rest grid (here a hypsometric /
-   hillshade terrain from the DEM) is warped triangle by triangle. Vector
-   overlays are mapped through the same mesh.
+4. **Render.** Any raster layer on the rest grid (see
+   :mod:`valleespyr.poster.maplayers`) is warped triangle by triangle. Vector
+   overlays are mapped through the same mesh and split where they cross a
+   crack (:func:`split_at_cracks`).
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path
+from functools import cached_property
 
 import numpy as np
 import scipy.sparse as sp
@@ -72,6 +75,18 @@ class Partition:
         c = np.floor((xy[:, 0] - self.x0) / self.h).astype(int)
         r = np.floor((self.y1 - xy[:, 1]) / self.h).astype(int)
         return r, c
+
+    @cached_property
+    def nearest_inside(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Per cell: distance (km) to the nearest cell inside, and its row, col."""
+        d, (ir, ic) = ndimage.distance_transform_edt(self.lab < 0, return_indices=True)
+        return d * self.h, ir, ic
+
+    def __getstate__(self):  # do not pickle the cache
+        state = self.__dict__.copy()
+        state.pop("nearest_inside", None)
+        state.pop("_near", None)
+        return state
 
 
 def build_partition(tree: LeafTree, *, cell_km: float = 0.15, min_island_cells: int = 12) -> Partition:
@@ -131,17 +146,51 @@ def _rasterize_lines(part: Partition, geoms_km) -> np.ndarray:
                               all_touched=True, dtype=np.uint8).astype(bool)
 
 
+_STEPS = [(dr, dc, float(np.hypot(dr, dc))) for dr in (-1, 0, 1) for dc in (-1, 0, 1) if dr or dc]
+
+
+def _reaches(net: np.ndarray, side: np.ndarray, dist: np.ndarray, r0: int, c0: int,
+             walk_cells: float, deep_km: float) -> bool:
+    """From cell (r0, c0), walking at most ``walk_cells`` along the network
+    ``net`` without leaving the cell's side, does one get ``deep_km`` away
+    from the divides?"""
+    import heapq
+
+    H, W = net.shape
+    s0 = side[r0, c0]
+    best = {(r0, c0): 0.0}
+    heap = [(0.0, r0, c0)]
+    while heap:
+        g, r, c = heapq.heappop(heap)
+        if dist[r, c] >= deep_km:
+            return True
+        if g > best[(r, c)]:
+            continue
+        for dr, dc, w in _STEPS:
+            rr, cc = r + dr, c + dc
+            gn = g + w
+            if (0 <= rr < H and 0 <= cc < W and gn <= walk_cells and net[rr, cc] and side[rr, cc] == s0
+                    and gn < best.get((rr, cc), np.inf)):
+                best[(rr, cc)] = gn
+                heapq.heappush(heap, (gn, rr, cc))
+    return False
+
+
 def find_pins(part: Partition, tree: LeafTree, *, roads=None, paths=None, bond_sac: int = 2,
-              deep_km: float = 0.35, cluster_km: float = 0.8) -> list[dict]:
+              deep_km: float = 0.35, walk_km: float = 1.0, cluster_km: float = 0.8) -> list[dict]:
     """Points where a divide is held together.
 
     * ``node``: every tree node (leaf outlets, junctions, root): water flows
       across the region boundary there.
     * ``road`` / ``path``: a departmental road or an easy path crossing from
-      one region into another, reaching at least ``deep_km`` from the boundary
-      on both sides (so a crest trail zig-zagging on the divide is no
-      crossing). Crossings of one region pair are clustered within
-      ``cluster_km`` and one pin is kept per cluster.
+      one side of a divide to the other where, walking at most ``walk_km``
+      along the network from the crossing, one gets ``deep_km`` away from the
+      divides on both sides. A crest trail zig-zagging on the divide is no
+      crossing, except where trails go down both sides close together (a
+      col). The catchment edge does not count as a divide, nor do
+      corridor-corridor boundaries (the junction land is one side, as it
+      never cracks: see :func:`build_mesh`). Crossings of one region pair are
+      clustered within ``cluster_km`` and one pin is kept per cluster.
     """
     from pyproj import Transformer
 
@@ -152,9 +201,15 @@ def find_pins(part: Partition, tree: LeafTree, *, roads=None, paths=None, bond_s
         pins.append({"xy": (x / 1000, y / 1000), "kind": "node", "pair": None, "node": k})
 
     lab = part.lab
+    H, W = lab.shape
+    nreg = len(part.keys)
+    # sides: each leaf on its own, all corridors together (id nreg)
+    is_corr = np.array([k == "corridor" for k in part.kinds])
+    side = np.where(lab >= 0, np.where(is_corr[np.maximum(lab, 0)], nreg, lab), -1)
     bnd = np.zeros(lab.shape, bool)
     for ax in (0, 1):
-        d = np.diff(lab, axis=ax) != 0
+        a, b = (side[:-1], side[1:]) if ax == 0 else (side[:, :-1], side[:, 1:])
+        d = (a != b) & (a >= 0) & (b >= 0)  # divides only, not the catchment edge
         if ax == 0:
             bnd[1:] |= d
             bnd[:-1] |= d
@@ -162,6 +217,7 @@ def find_pins(part: Partition, tree: LeafTree, *, roads=None, paths=None, bond_s
             bnd[:, 1:] |= d
             bnd[:, :-1] |= d
     dist = ndimage.distance_transform_edt(~bnd) * part.h
+    walk_cells = walk_km / part.h
 
     layers = []
     if roads is not None and len(roads):
@@ -170,26 +226,26 @@ def find_pins(part: Partition, tree: LeafTree, *, roads=None, paths=None, bond_s
         easy = paths[paths["sac"] <= bond_sac]
         layers.append(("path", [_km(g) for g in easy.geometry]))
     for kind, geoms in layers:
-        P = _rasterize_lines(part, geoms) & (lab >= 0)
-        deep = np.zeros(lab.shape, bool)
-        for k in np.unique(lab[P]):
-            comp, n = ndimage.label(P & (lab == k), structure=np.ones((3, 3)))
-            if n == 0:
-                continue
-            mx = ndimage.maximum(dist, comp, index=np.arange(1, n + 1))
-            ok = np.zeros(n + 1, bool)
-            ok[1:] = np.asarray(mx) >= deep_km
-            deep |= ok[comp]
+        net = _rasterize_lines(part, geoms) & (lab >= 0)
+        memo: dict[tuple[int, int], bool] = {}
+
+        def deep(r, c, net=net, memo=memo):
+            if (r, c) not in memo:
+                memo[(r, c)] = _reaches(net, side, dist, r, c, walk_cells, deep_km)
+            return memo[(r, c)]
+
         cand = []
-        H, W = lab.shape
         for dr, dc in ((0, 1), (1, 0), (1, 1), (1, -1)):
             a = (slice(0, H - dr), slice(max(0, -dc), W - max(0, dc)))
             b = (slice(dr, H), slice(max(0, dc), W + min(0, dc)))
-            la, lb = lab[a], lab[b]
-            m = deep[a] & deep[b] & (la != lb) & (la >= 0) & (lb >= 0)
+            sa, sb = side[a], side[b]
+            m = net[a] & net[b] & (sa != sb) & (sa >= 0) & (sb >= 0)
             rr, cc = np.nonzero(m)
             ra, ca = rr + a[0].start, cc + a[1].start
-            for r, c, A, B in zip(ra, ca, la[m], lb[m]):
+            for r, c in zip(ra, ca, strict=True):
+                if not (deep(r, c) and deep(r + dr, c + dc)):
+                    continue
+                A, B = lab[r, c], lab[r + dr, c + dc]
                 cx = part.x0 + (c + 0.5 + dc / 2) * part.h
                 cy = part.y1 - (r + 0.5 + dr / 2) * part.h
                 cand.append((min(A, B), max(A, B), cx, cy))
@@ -240,11 +296,11 @@ class Mesh:
     bonded_v: np.ndarray  # (H-1, W) cell (r,c)-(r+1,c) joined
 
 
-def build_mesh(part: Partition, *, pin_node_km: float = 0.45, pin_cross_km: float = 0.35,
-               crack_corridors: bool = False, weld_crossings: bool = False) -> Mesh:
-    """With ``crack_corridors`` False, corridor-corridor boundaries never
-    crack: the junction land is one continuous soft material, only divides
-    touching a leaf open."""
+def build_mesh(part: Partition, *, pin_node_km: float = 0.45, crack_corridors: bool = False) -> Mesh:
+    """Divides stay welded within ``pin_node_km`` of a tree node. With
+    ``crack_corridors`` False, corridor-corridor boundaries never crack: the
+    junction land is one continuous soft material, only divides touching a
+    leaf open. Road / path crossings do not weld: see :func:`find_ties`."""
     lab = part.lab
     is_corr = np.r_[np.array([k == "corridor" for k in part.kinds]), False]  # index -1 -> False
     H, W = lab.shape
@@ -253,8 +309,6 @@ def build_mesh(part: Partition, *, pin_node_km: float = 0.45, pin_cross_km: floa
     # --- which neighbouring cells stay joined
     node_xy = np.array([p["xy"] for p in part.pins if p["kind"] == "node"])
     node_tree = cKDTree(node_xy) if len(node_xy) else None
-    cross = [p for p in part.pins if p["kind"] != "node"] if weld_crossings else []
-    cross_tree = cKDTree(np.array([p["xy"] for p in cross])) if cross else None
 
     def joined(la, lb, mx, my):
         same = (la == lb) & (la >= 0)
@@ -272,13 +326,6 @@ def build_mesh(part: Partition, *, pin_node_km: float = 0.45, pin_cross_km: floa
         if node_tree is not None:
             d, _ = node_tree.query(q)
             ok |= d <= pin_node_km
-        if cross_tree is not None:
-            pa, pb = la[idx], lb[idx]
-            for i, nb in enumerate(cross_tree.query_ball_point(q, pin_cross_km)):
-                if ok[i]:
-                    continue
-                pr = (min(pa[i], pb[i]), max(pa[i], pb[i]))
-                ok[i] = any(cross[j]["pair"] == pr for j in nb)
         out[idx] = ok
         return out
 
@@ -408,9 +455,10 @@ def find_ties(mesh: Mesh, part: Partition, *, max_km: float = 0.6) -> list[dict]
             continue
         idx = np.nonzero(m)[0]
         d = np.hypot(*(pos[idx] - np.array(p["xy"])).T)
-        k = int(idx[np.argmin(d)])
-        if d.min() > max_km or k in used:
+        free = (d <= max_km) & ~np.isin(idx, list(used))
+        if not free.any():  # nearest crack taken by another pin: take the next free one
             continue
+        k = int(idx[free][np.argmin(d[free])])
         used.add(k)
         ties.append({"crack": k, "pin": p})
     logger.info("ties: %d crossings held by a spring", len(ties))
@@ -526,28 +574,20 @@ def solve(mesh: Mesh, part: Partition, *, gap_km: float = 0.8, stiff_leaf: float
 # -------------------------------------------------------------------- mapping
 
 
-def map_points(xy: np.ndarray, part: Partition, mesh: Mesh, x: np.ndarray, region: int | None = None,
-               snap_km: float = 0.0) -> np.ndarray:
-    """Map rest points (km) through the deformed mesh. With ``region`` set,
-    points are mapped with that region's copy of the mesh (for outlines that
-    run along a crack). Points outside the mesh come back NaN, unless within
-    ``snap_km`` of it: those are moved with the nearest map cell (for lines
-    along the catchment edge, such as the national border)."""
-    xy = np.asarray(xy, float).reshape(-1, 2)
+def _locate(xy: np.ndarray, part: Partition, region: int | None, snap_km: float):
+    """Cell (r, c) used to map each rest point, and whether one was found."""
     r, c = part.cell_of(xy)
     H, W = part.shape
     lab = part.lab
     if snap_km > 0:
-        if getattr(part, "_near", None) is None:
-            d, (ir, ic) = ndimage.distance_transform_edt(lab < 0, return_indices=True)
-            part._near = (d * part.h, ir, ic)
-        d, ir, ic = part._near
+        d, ir, ic = part.nearest_inside
         rr, cc = np.clip(r, 0, H - 1), np.clip(c, 0, W - 1)
         out_ = (lab[rr, cc] < 0) | (r != rr) | (c != cc)
         dd = d[rr, cc] + np.hypot(r - rr, c - cc) * part.h
         snap = out_ & (dd <= snap_km)
         r = np.where(snap, ir[rr, cc], r)
         c = np.where(snap, ic[rr, cc], c)
+    found = (r >= 0) & (r < H) & (c >= 0) & (c < W)
     r = np.clip(r, 0, H - 1)
     c = np.clip(c, 0, W - 1)
     if region is not None:
@@ -567,11 +607,26 @@ def map_points(xy: np.ndarray, part: Partition, mesh: Mesh, x: np.ndarray, regio
                     upd = ok & (d < best_d)
                     best_r[upd], best_c[upd], best_d[upd] = rr[upd], cc[upd], d[upd]
             r[ii], c[ii] = best_r, best_c
+            found[ii] &= np.isfinite(best_d)  # no cell of that region nearby: not on its copy
+    return r, c, found
+
+
+def map_points(xy: np.ndarray, part: Partition, mesh: Mesh, x: np.ndarray, region: int | None = None,
+               snap_km: float = 0.0, return_cells: bool = False):
+    """Map rest points (km) through the deformed mesh. With ``region`` set,
+    points are mapped with that region's copy of the mesh (for outlines that
+    run along a crack); points with no cell of that region within 3 cells
+    come back NaN. Points outside the mesh come back NaN, unless within
+    ``snap_km`` of it: those are moved with the nearest map cell (for lines
+    along the catchment edge, such as the national border).
+    With ``return_cells``, also returns the (r, c) cell each point was mapped with."""
+    xy = np.asarray(xy, float).reshape(-1, 2)
+    r, c, found = _locate(xy, part, region, snap_km)
     fx = np.clip((xy[:, 0] - part.x0) / part.h - c, 0, 1)
     fd = np.clip((part.y1 - xy[:, 1]) / part.h - r, 0, 1)
     # t1 = (TL, BL, BR): below the TL-BR diagonal (fd >= fx); t2 = (TL, BR, TR)
     k = np.where(fd >= fx, 0, 1)
-    t = mesh.tri_of_cell[r, c, k]
+    t = np.where(found, mesh.tri_of_cell[r, c, k], -1)
     out = np.full((len(xy), 2), np.nan)
     ok = t >= 0
     tv = mesh.tris[t[ok]]
@@ -579,7 +634,58 @@ def map_points(xy: np.ndarray, part: Partition, mesh: Mesh, x: np.ndarray, regio
     q = np.column_stack([part.x0 + (c[ok] + fx[ok]) * part.h, part.y1 - (r[ok] + fd[ok]) * part.h])
     lam = _bary(P, q)
     out[ok] = np.einsum("nv,nvi->ni", lam, x[tv])
-    return out
+    return (out, r, c) if return_cells else out
+
+
+def cells_joined(part: Partition, mesh: Mesh, r1, c1, r2, c2) -> np.ndarray:
+    """Whether a line can go from cell (r1, c1) to cell (r2, c2) without
+    crossing a crack. Same or edge-adjacent cells: the bond between them;
+    diagonal cells: either way round the shared corner; farther apart (only
+    after snapping): same region."""
+    H, W = part.shape
+    bh, bv = mesh.bonded_h, mesh.bonded_v
+
+    def h(r, ca, cb):  # (r, ca) - (r, cb), |ca - cb| = 1
+        return bh[np.clip(r, 0, H - 1), np.clip(np.minimum(ca, cb), 0, W - 2)]
+
+    def v(ra, rb, c):
+        return bv[np.clip(np.minimum(ra, rb), 0, H - 2), np.clip(c, 0, W - 1)]
+
+    dr, dc = np.abs(r2 - r1), np.abs(c2 - c1)
+    out = part.lab[r1, c1] == part.lab[r2, c2]  # far jumps
+    out = np.where((dr == 0) & (dc == 0), True, out)
+    out = np.where((dr == 0) & (dc == 1), h(r1, c1, c2), out)
+    out = np.where((dr == 1) & (dc == 0), v(r1, r2, c1), out)
+    diag = (h(r1, c1, c2) & v(r1, r2, c2)) | (v(r1, r2, c1) & h(r2, c1, c2))
+    return np.where((dr == 1) & (dc == 1), diag, out)
+
+
+def map_lines(lines: list[np.ndarray], part: Partition, mesh: Mesh, x: np.ndarray, *,
+              region: int | None = None, snap_km: float = 0.0,
+              keep: Callable[[np.ndarray], np.ndarray] | None = None,
+              max_jump_km: float | None = None) -> list[np.ndarray]:
+    """Map polylines (rest km, densified to well under a cell) through the
+    mesh and split them where they cross a crack, however little it opened.
+    ``keep(rest_xy) -> bool mask`` drops points (e.g. outside the leaves).
+    ``max_jump_km`` (default 4 cells) also splits at folds."""
+    if not lines:
+        return []
+    n = np.array([len(ln) for ln in lines])
+    allp = np.vstack(lines)
+    lid = np.repeat(np.arange(len(lines)), n)
+    q, r, c = map_points(allp, part, mesh, x, region=region, snap_km=snap_km, return_cells=True)
+    ok = np.isfinite(q[:, 0])
+    if keep is not None:
+        ok &= keep(allp)
+    d = np.hypot(*np.diff(q, axis=0).T)
+    lim = 4 * part.h if max_jump_km is None else max_jump_km
+    edge = (lid[1:] == lid[:-1]) & ok[1:] & ok[:-1] & (d < lim)
+    edge &= cells_joined(part, mesh, r[:-1], c[:-1], r[1:], c[1:])
+    # runs of consecutive kept edges
+    e = np.r_[False, edge, False].astype(np.int8)
+    starts = np.nonzero(np.diff(e) == 1)[0]
+    ends = np.nonzero(np.diff(e) == -1)[0]
+    return [q[a : b + 1] for a, b in zip(starts, ends, strict=True)]
 
 
 def _bary(P: np.ndarray, q: np.ndarray) -> np.ndarray:
@@ -602,7 +708,6 @@ def warp_raster(mesh: Mesh, x: np.ndarray, src: np.ndarray, src_tr: Affine, out_
     tri_id = np.full(Ho * Wo, -1, np.int64)
     srcx = np.zeros(Ho * Wo)
     srcy = np.zeros(Ho * Wo)
-    inv = ~out_tr
     Pd = x[mesh.tris]  # deformed (T,3,2)
     col = (Pd[..., 0] - out_tr.c) / out_tr.a
     row = (Pd[..., 1] - out_tr.f) / out_tr.e
@@ -610,7 +715,6 @@ def warp_raster(mesh: Mesh, x: np.ndarray, src: np.ndarray, src_tr: Affine, out_
     lo = np.floor(pix.min(1)).astype(int)
     hi = np.ceil(pix.max(1)).astype(int)
     size = np.maximum(hi - lo, 1).max(1)
-    del inv
     keyv = np.zeros(len(mesh.tris)) if order_key is None else np.asarray(order_key)
     bins = 2 ** np.ceil(np.log2(size)).astype(int)
     for key, B in sorted({(k, b) for k, b in zip(keyv.tolist(), bins.tolist())}):
@@ -652,48 +756,3 @@ def warp_raster(mesh: Mesh, x: np.ndarray, src: np.ndarray, src_tr: Affine, out_
         img[:, ch] = ndimage.map_coordinates(src[..., ch], [sr, sc], order=1, mode="nearest")
     img[tri_id < 0] = background
     return img.reshape(Ho, Wo, -1), tri_id.reshape(Ho, Wo)
-
-
-# -------------------------------------------------------------------- terrain
-
-
-def terrain_texture(dem_path: Path, bounds_km: tuple[float, float, float, float], px_km: float = 0.025,
-                    contour_m: float | None = 100.0, index_m: float = 500.0):
-    """Hypsometric tint x shaded relief on a Lambert-93 grid, with contour
-    lines burned in every ``contour_m`` (darker every ``index_m``).
-    Returns (rgb, affine_km, z)."""
-    import rasterio
-    from rasterio.warp import Resampling, reproject
-
-    from ..render.hillshade import compose_relief, shaded_relief
-
-    w, s, e, n = bounds_km
-    Wd = int(np.ceil((e - w) / px_km))
-    Hd = int(np.ceil((n - s) / px_km))
-    tr_m = Affine(px_km * 1000, 0, w * 1000, 0, -px_km * 1000, n * 1000)
-    z = np.full((Hd, Wd), np.nan, np.float32)
-    with rasterio.open(dem_path) as src:
-        reproject(rasterio.band(src, 1), z, dst_transform=tr_m, dst_crs="EPSG:2154",
-                  resampling=Resampling.bilinear, dst_nodata=np.nan)
-    d = px_km * 1000
-    hs, sl, core, cast = shaded_relief(z, dx=d, dy=d, sun_azimuth=315, sun_altitude=40, shade_gain=1.2)
-    rel = compose_relief(hs, sl, zenith_weight=0.45)
-    rel = np.nan_to_num(rel, nan=1.0)
-    stops = np.array([400, 800, 1200, 1600, 2000, 2400, 2800, 3200])
-    cols = np.array([
-        (0.80, 0.86, 0.68), (0.86, 0.89, 0.70), (0.92, 0.90, 0.72), (0.90, 0.84, 0.68),
-        (0.86, 0.80, 0.70), (0.86, 0.84, 0.80), (0.93, 0.92, 0.91), (1.0, 1.0, 1.0),
-    ])
-    zz = np.nan_to_num(z, nan=0.0)
-    tint = np.stack([np.interp(zz, stops, cols[:, k]) for k in range(3)], -1)
-    shade = 0.35 + 0.75 * rel[..., None]
-    rgb = np.clip(tint * shade, 0, 1)
-    if contour_m:
-        zs = ndimage.gaussian_filter(zz, 1.5)
-        for step, dark, alpha in ((contour_m, (0.45, 0.33, 0.22), 0.45), (index_m, (0.38, 0.26, 0.16), 0.75)):
-            lv = np.floor(zs / step)
-            edge = np.zeros(lv.shape, bool)
-            edge[:, 1:] |= lv[:, 1:] != lv[:, :-1]
-            edge[1:] |= lv[1:] != lv[:-1]
-            rgb[edge] = (1 - alpha) * rgb[edge] + alpha * np.array(dark)
-    return rgb, Affine(px_km, 0, w, 0, -px_km, n), z

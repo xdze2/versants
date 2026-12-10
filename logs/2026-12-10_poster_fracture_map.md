@@ -13,11 +13,13 @@ Code: [`src/valleespyr/poster/fracture.py`](../src/valleespyr/poster/fracture.py
 (land cover, OSM features, textures). Driver:
 
 ```sh
-uv run python scratchpad/poster_neste/run_fracture.py [neste|garonne] [gap_km=0.8] [tie_k=5] [--rest]
+uv run python scratchpad/poster_neste/run_fracture.py [neste|garonne] [gap_km=0.8] [tie_k=5] [--rest] [--docs]
 ```
 
-It reads `tree.pkl` from `run_leaves.py`. On the Neste, the solve takes
-about 20 s and the whole run about 1 min.
+It reads `tree.pkl` from `run_leaves.py`. The Neste also needs the IGN
+streams in `data/raw/troncon_hydrographique_pyrenees.parquet`. `--docs`
+writes the JPEG below (quality 85). On the Neste, the solve takes about
+20 s and the whole run about 1 min.
 
 ![neste fractured map](../docs/images/neste_fracture_map.jpg)
 
@@ -39,15 +41,20 @@ about 20 s and the whole run about 1 min.
 ## 2. Cols as springs
 
 - Crossings: a departmental road or an easy path (T1–T2, or ungraded) that
-  goes from one region into another and reaches **≥ 350 m from the
-  boundary on both sides**. This rule stops crest trails that weave along the
-  divide from counting. Crossings of one region pair are clustered within
-  800 m into one pin. On the Neste there are 69 road pins and 169 path pins.
+  goes from one side of a divide to the other where, **walking at most
+  1 km along the network** from the crossing, you get **≥ 350 m from the
+  divide on both sides**. A crest trail that weaves along the divide does
+  not count, except where trails go down both sides close together (a col).
+  The test walks the network, not one OSM way, because at a col the trail
+  is usually split into several ways at a junction. The catchment edge is
+  not a divide, and all corridors count as one side. Crossings of one region
+  pair are clustered within 800 m into one pin. On the Neste there are 21
+  road pins and 133 path pins, held by 151 springs.
 - A crossing does not weld the crack. Its crack node pair gets a
   **zero-length spring** of stiffness `tie_k` (the crack springs, with a
   0.8 km target, are 3). It is drawn as a segment between the col's two
-  copies. With `tie_k`=5, the springs stretch 0.42 km at the median and
-  0.9 km at most. With `tie_k`=300 they are effectively welded again.
+  copies. With `tie_k`=5, the springs stretch 0.39 km at the median and
+  0.91 km at most. With `tie_k`=300 they are effectively welded again.
 - A single spring only pulls one node pair, so the crack around a col still
   opens almost fully. Spreading it over nearby nodes would pinch the crack
   visibly.
@@ -63,7 +70,7 @@ about 20 s and the whole run about 1 min.
 - The global rotation and translation are removed at the end
   (area-weighted Procrustes), so north stays up.
 - Neste: leaf stretch ≤ 1.01 (p95). The corridors stretch 1.19 at the
-  median and 1.53 at p95. 7 of 96 k triangles fold over.
+  median and 1.54 at p95. 6 of 96 k triangles fold over.
 
 ## 4. Rendering: two map styles
 
@@ -121,4 +128,7 @@ valley-by-valley navigation.
   or using a finer grid.
 - Contours are pixel-traced on the 25 m texture. Vector contours would be
   sharper.
-- A few minor-road stubs still zigzag along crack edges.
+- ~~A few minor-road stubs still zigzag along crack edges.~~ Fixed: lines
+  were split only where a jump exceeded 0.6 km, and 58% of crack node pairs
+  open less than that. `fracture.map_lines` now splits wherever two
+  consecutive points sit in cells that are not bonded.
