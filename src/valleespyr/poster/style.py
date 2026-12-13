@@ -64,11 +64,15 @@ class StyleParams:
     lift: float = 120.0  # m: leaves stand this high above the paper
     vs: float = 0.6  # vertical scale of the relief for cast shadows (1 = true)
     alt: float = 35.0  # sun altitude, degrees
-    az: float = 247.5  # sun azimuth (west-south-west), degrees clockwise from north
+    az: float = 292.5  # sun azimuth (west-north-west), degrees clockwise from north
     soft_km: float = 0.07  # rounding of the leaf and land outlines off the mesh cells
     blur_km: float = 0.02  # softening of the cast shadows
-    amb: float = 0.62  # light in shadow
-    gain: float = 0.48  # added by the sun on flat ground
+    amb: float = 0.85  # sky light (in shadow, on open flat ground)
+    sky_km: float = 2.0  # sky view: horizon scanned this far (0: local slope only)
+    sky_ref: float = 0.72  # sky view of typical mountain ground (leaf median): neither darker nor lighter
+    sky: float = 2.0  # sky fill ~ (sky view / sky_ref) ** sky: closed valleys get less of the cool fill
+    ao: float = 0.6  # all light (sun too) scaled by 1 + ao * (sky view / sky_ref - 1): valleys dim, ridges lift
+    gain: float = 0.40  # added by the sun on flat ground
     # junction land
     flat: str = "car"  # car (land cover + contours) | bands (elevation bands)
     contour_m: float = 50.0  # every 5th one bolder
@@ -214,6 +218,37 @@ class _Sun:
         return np.clip((self.t - hz) / (np.tan(self.alt + np.radians(deg)) - self.t) * 0.5 + 0.5, 0, 1)
 
 
+def sky_view(H: np.ndarray, d_m: float, radius_km: float, ndir: int = 16, cell_m: float = 40.0) -> np.ndarray:
+    """Sky-view factor of the height field ``H`` (m, pixels of ``d_m`` m): the
+    share of the sky hemisphere seen from each pixel, 1 on open flat ground,
+    lower in valleys and on steep slopes. Horizon angles in ``ndir`` directions
+    up to ``radius_km``, on a grid of about ``cell_m`` (the effect is broad, so
+    it is computed coarse and interpolated back)."""
+    f = max(1, int(round(cell_m / d_m)))
+    C = ndimage.zoom(H, 1 / f, order=1, grid_mode=True, mode="nearest") if f > 1 else H
+    step = d_m * H.shape[0] / C.shape[0]
+    R = max(1, int(radius_km * 1000 / step))
+    dists = np.unique(np.round(1.2 ** np.arange(0, np.log(R) / np.log(1.2) + 1)).astype(int))
+    dists = dists[(dists >= 1) & (dists <= R)]
+    P = np.pad(C, R, mode="edge")
+    h, w = C.shape
+    acc = np.zeros(C.shape)
+    for a in np.arange(ndir) * 2 * np.pi / ndir:
+        best = np.zeros(C.shape)  # tan of the horizon, >= 0 (no sky below the horizontal)
+        for d in dists:
+            dr, dc = int(round(d * np.sin(a))), int(round(d * np.cos(a)))
+            if dr == 0 and dc == 0:
+                continue
+            np.maximum(best, (P[R + dr : R + dr + h, R + dc : R + dc + w] - C) / (np.hypot(dr, dc) * step),
+                       out=best)
+        acc += best / np.sqrt(1 + best * best)  # sin of the horizon elevation
+    svf = 1 - acc / ndir
+    if f > 1:
+        svf = ndimage.zoom(svf, (H.shape[0] / C.shape[0], H.shape[1] / C.shape[1]), order=1, grid_mode=True,
+                           mode="nearest")[: H.shape[0], : H.shape[1]]
+    return svf
+
+
 def leaf_light(alb, zw, water, leaf, lit, sun: _Sun, p: StyleParams, mm_px: float,
                rim_src: np.ndarray | None = None) -> np.ndarray:
     """The lit colour (H, W, 3) of the leaves: albedo ``alb`` under warm sun and
@@ -231,14 +266,26 @@ def leaf_light(alb, zw, water, leaf, lit, sun: _Sun, p: StyleParams, mm_px: floa
     nn = np.sqrt(nx * nx + ny * ny + nz * nz)
     lam = np.clip((nx * sun.vec[0] + ny * sun.vec[1] + nz * sun.vec[2]) / nn, 0, 1)
     sky = (1 + nz / nn) / 2  # hemisphere light: flats bright, steeps darker
-    del Hs, gr, gc, nx, ny, nz, nn
+    del gr, gc, nx, ny, nz, nn
+    # sky view: how much of the sky a pixel sees past the surrounding relief;
+    # a deep valley sees less sky than a ridge, so it gets less fill and is
+    # dimmed overall (the cue that tells a valley from a ridge whatever the sun)
+    svf = sky_view(Hs, sun.d_m, p.sky_km) if p.sky_km > 0 else np.ones_like(Hs)
+    if leaf.any():
+        q = np.percentile(svf[leaf], [5, 50, 95])
+        logger.debug("sky view on leaves: p5 %.2f, median %.2f, p95 %.2f", *q)
+    del Hs
+    r = np.clip(svf / p.sky_ref, 0.3, 1.4)  # a fixed reference, so that blocks agree
+    fill = (0.6 + 0.4 * sky) * r**p.sky
+    occl = (1 + p.ao * (r - 1))[..., None]
+    del r
 
     albl = alb.astype(np.float64)
     # light relative to flat ground in full sun: 1 on the flat, >1 on sunward slopes
     sunlit = (lam / np.sin(sun.alt) * lit)[..., None]
-    rgb = albl * (p.amb * (0.6 + 0.4 * sky)[..., None] * SKY / SKY.max() + p.gain * sunlit * SUN)
+    rgb = occl * albl * (p.amb * fill[..., None] * SKY / SKY.max() + p.gain * sunlit * SUN)
     rgb = np.where(water[..., None], albl * (0.8 + 0.2 * lit[..., None]), rgb)  # lakes: flat
-    del albl, sunlit, lam, sky
+    del albl, sunlit, lam, sky, svf, fill, occl
     # a fine dark rim on the shadow side and a light one on the sun side: the sheet's edge
     rim = ndimage.gaussian_filter((leaf if rim_src is None else rim_src).astype(float), p.rim_mm * mm_px)
     gry, grx = np.gradient(rim)

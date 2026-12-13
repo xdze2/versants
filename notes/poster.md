@@ -80,8 +80,17 @@ valleespyr poster style <map>     raster style study (window or --full)    → <
   the most) and each side branch off it draining ≥ 5 % of the river get a pale hue; neighbours differ.
   `flat` gets `branch`, `level`, `river`, `name`, `fill`; `flat_edge` is split per branch with a darker
   `color`. `branch_share=0` gives one flat fill.
-- **Sun:** `StyleParams.az = 247.5` (west-south-west), for the vector shadows, the relief raster and the
-  fracture preview's hillshade.
+- **Sun:** `StyleParams.az = 292.5` (west-north-west), `alt = 35`, for the vector shadows, the relief raster
+  and the fracture preview's hillshade. The sun came from the WSW (247.5°) before: light from the bottom of
+  the map made valleys read as ridges.
+- **Sky view (`style.sky_view`, in `leaf_light`):** the share of the sky each leaf pixel sees, from horizon
+  angles in 16 directions up to `sky_km = 2` km, on a ~40 m grid (milliseconds). It is the cue that tells a
+  valley from a ridge whatever the sun. Relative to a fixed `sky_ref = 0.72` (the median on the Neste
+  leaves; fixed so the relief blocks agree), `r = svf / sky_ref`:
+  - the sky fill is `amb · r ** sky` (`amb = 0.85`, `sky = 2`);
+  - all light, the sun's included, is scaled by `1 + ao · (r − 1)` (`ao = 0.6`): valleys dim, ridges lift.
+  - The sun is `gain = 0.40`. `sky_km = 0` brings back the local-slope sky term only. The 3 km relief block
+    halo covers the scan.
 - **Land:** the junction land plus the leaves. Cracks = closing of the land minus the land; the closing is
   computed on a simplified land, because on the smoothed one GEOS needs 3 GB.
 - **Shadows:** each leaf's rim is swept away from the sun. The length at each rim vertex is

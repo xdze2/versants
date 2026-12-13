@@ -2,7 +2,7 @@
 
     valleespyr poster list
     valleespyr poster build tarbes_andorre            # every stage, in order
-    valleespyr poster vectors neste --set az=247.5    # one stage, style params overridden
+    valleespyr poster vectors neste --set az=315    # one stage, style params overridden
     valleespyr poster serve neste                     # the web map, http://127.0.0.1:8642/
 
 Maps are the entries of ``config/posters/maps.yaml``; outputs go to
@@ -46,7 +46,7 @@ def _sets(values: tuple[str, ...]) -> dict:
 
 
 SET = click.option("--set", "sets", multiple=True, metavar="KEY=VALUE",
-                   help="Override a style parameter (StyleParams field), e.g. --set az=247.5. Repeatable.")
+                   help="Override a style parameter (StyleParams field), e.g. --set az=315. Repeatable.")
 MAP = click.argument("map_key", metavar="MAP")
 
 

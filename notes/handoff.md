@@ -1,4 +1,22 @@
-# Handoff (2026-12-13, end of second session)
+# Handoff (2026-12-13, third session)
+
+## Third session: lighting
+
+Valleys and ridges were hard to tell apart on the leaves.
+
+- **Sky view** (`style.sky_view`, used by `leaf_light`): horizon scan in 16 directions up to 2 km on a
+  ~40 m grid. Enclosed valleys get less sky light and are dimmed; ridges are lifted. It is relative to a
+  fixed `sky_ref = 0.72` (the Neste leaf median), so the relief blocks agree. There are no seams at the
+  block borders (checked on Tarbes → Andorra).
+- **Sun to west-north-west** (`az = 292.5`; it was 247.5). Light from the bottom of the map made the
+  relief read inverted.
+- **More sky light:** `amb = 0.85`, `gain = 0.40`, `sky = 2`, `ao = 0.6`.
+- The user chose these from style studies (`poster style neste --full --set …`).
+- Neste and Tarbes → Andorra are rebuilt from `vectors`: 3.5 and 7.5 min, peak 2.2 GB. `docs/` is
+  **not** republished yet: run `make publish`, which adds about 53 MB to git.
+- Tests: 57 pass.
+
+# Second session
 
 Read `notes/poster.md` first: it describes the whole pipeline. This file covers what changed and what's next.
 

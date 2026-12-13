@@ -11,7 +11,7 @@ from rasterio.transform import Affine
 
 from valleespyr.poster import web
 from valleespyr.poster.leafrelief import _coverage, grid
-from valleespyr.poster.style import StyleParams, _Sun
+from valleespyr.poster.style import StyleParams, _Sun, sky_view
 from valleespyr.poster.vectors import Frame
 
 
@@ -108,6 +108,16 @@ def test_horizon_matches_gather():
             c2 = np.clip(np.round(cc + i * cs).astype(int), 0, Hf.shape[1] - 1)
             np.maximum(old, (Hf[r2, c2] - Hf) / (i * step), out=old)
         assert np.allclose(new, old)
+
+
+def test_sky_view_valley_below_slope_below_flat():
+    assert np.allclose(sky_view(np.zeros((60, 60)), 10.0, 1.0), 1.0)
+    x = np.arange(-200, 200) * 10.0
+    H = np.repeat((np.abs(x) * np.tan(np.radians(30)))[None, :], 120, axis=0)  # V valley, 30° sides
+    s = sky_view(H, 10.0, 1.5)
+    floor, slope = s[60, 200], s[60, 300]
+    assert floor < slope < 1.0
+    assert abs(slope - 1 + np.sin(np.radians(30)) / 2) < 0.08  # a 30° plane: half the sky cut by ~30°
 
 
 def ndimage_smooth(a):

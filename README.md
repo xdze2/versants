@@ -37,7 +37,7 @@ Each sheet is built in two forms:
 - A **zoomable static web map** (MapLibre on PMTiles), with the leaves'
   relief as a raster.
 
-The leaves are lit from the west-south-west and cast their shadows on the
+The leaves are lit from the west-north-west and cast their shadows on the
 paper. The junction land between them is drawn on the cracks' grid, in steps
 and 45° diagonals. On a large sheet, each river's trunk and its main branches
 get their own pale tint, so the shape of the tree stays readable.
