@@ -2,7 +2,8 @@
 
     uv run python scratchpad/poster_neste/run_style.py [map] [--win=x0,y0,x1,y1 | --full] [--px=km]
         [--ex=1.3] [--lift=120] [--vs=0.6] [--alt=35] [--az=315] [--soft=0.07] [--blur=0.02]
-        [--contour=50] [--outline-px=1.2] [--grid-mm=2] [--grid-px=1] [--km-per-mm=auto from page_mm] [--tag=name]
+        [--schema=none|simplify|octi|bundle] [--flat=car|bands] [--tol-mm=1.2]
+        [--radius-mm=1.5] [--max-turn=110] [--minor] [--offset-mm=0.9] [--reach-mm=3] [--contour=50] [--outline-px=1.2] [--grid-mm=2] [--grid-px=1] [--km-per-mm=auto from page_mm] [--tag=name]
 
 Reads tree.pkl and fracture.pkl (run_fracture.py, no new solve). The window
 is in the deformed frame (km, Lambert-93-like). The leaves are lifted off the
@@ -68,6 +69,12 @@ ties = st.get("ties", [])
 if FULL:
     WIN = (*(x.min(0) - 1.0), *(x.max(0) + 1.0))
     PX = opt("px", M.get("px_km", 0.025))
+ext_km = x.max(0) - x.min(0) + 2.0  # whole deformed map, as run_fracture frames it
+page = M.get("page_mm", (841, 594))
+KM_PER_MM = opt("km-per-mm", max(ext_km[0] / page[0], ext_km[1] / page[1]))  # print scale
+# junction land drawn as a diagram: none | simplify | octi (45° legs) | bundle (+ rivers along roads)
+SCHEMA = opt("schema", "none", str)
+FLAT = opt("flat", "car" if SCHEMA == "none" else "bands", str)  # car (land cover + contours) | bands
 VIEW = WIN  # what is drawn; computed on a margin around it, so shadows of leaves outside fall in
 MARGIN = opt("margin", 0.0 if FULL else 2.0)
 WIN = (VIEW[0] - MARGIN, VIEW[1] - MARGIN, VIEW[2] + MARGIN, VIEW[3] + MARGIN)
@@ -233,6 +240,15 @@ leaf_rgb = np.where((edge > 0)[..., None], leaf_rgb + (1 - leaf_rgb) * 0.5 * edg
                     leaf_rgb * (1 + 0.45 * edge[..., None]))
 # paper: flat, no relief, only the shadows the leaves throw on it
 PAPER = np.array((0.965, 0.955, 0.93))
+if FLAT == "bands":  # elevation bands, flat tints, no land cover; water kept
+    _, (ir, ic) = ndimage.distance_transform_edt(~flat, return_indices=True)
+    zb = ndimage.gaussian_filter(zw[ir, ic], 0.25 / PX)  # band edges smoothed to diagram curves
+    BANDS = [(-1e9, (0.925, 0.950, 0.880)), (700, (0.950, 0.955, 0.885)), (1000, (0.960, 0.945, 0.880)),
+             (1400, (0.955, 0.930, 0.885)), (1800, (0.945, 0.925, 0.905))]
+    band_rgb = np.zeros(zb.shape + (3,))
+    for lo_, col_ in BANDS:
+        band_rgb[zb >= lo_] = col_
+    img[..., 3:6] = np.where(water[..., None], img[..., 3:6], band_rgb)
 paper_rgb = np.where(flat[..., None], img[..., 3:6], PAPER)
 # fracture zone (the cracks): a fine square grid, GRID_MM on the printed page,
 # fixed to the map frame (the ground the pieces drifted over)
@@ -245,9 +261,6 @@ hull = ndimage.distance_transform_edt(~np.pad(land, pad)) <= R_CLOSE
 hull = (ndimage.distance_transform_edt(hull) > R_CLOSE)[pad:-pad, pad:-pad]
 crack = hull & ~land
 GRID_MM = opt("grid-mm", 2.0)
-ext_km = x.max(0) - x.min(0) + 2.0  # whole deformed map, as run_fracture frames it
-page = M.get("page_mm", (841, 594))
-KM_PER_MM = opt("km-per-mm", max(ext_km[0] / page[0], ext_km[1] / page[1]))
 g = GRID_MM * KM_PER_MM  # km
 LINE_PX = opt("grid-px", 1.0)  # line width, output pixels
 cc_, rr_ = np.meshgrid(WIN[0] + (np.arange(shape[1]) + 0.5) * PX, WIN[3] - (np.arange(shape[0]) + 0.5) * PX)
@@ -272,7 +285,7 @@ def line_ink(f, level, width_px):
 # contours on the junction land: it stays flat (no light) but not blank
 _, (ir, ic) = ndimage.distance_transform_edt(~flat, return_indices=True)
 zf = ndimage.gaussian_filter(zw[ir, ic], 2.0)  # heights carried past the edge: no pile-up of lines there
-for step, w_px, col, a in ((opt("contour", 50.0), 0.8, (0.60, 0.45, 0.30), 0.45),
+for step, w_px, col, a in () if FLAT == "bands" else ((opt("contour", 50.0), 0.8, (0.60, 0.45, 0.30), 0.45),
                            (5 * opt("contour", 50.0), 1.2, (0.55, 0.38, 0.22), 0.70)):
     frac = zf / step
     ink = line_ink(frac, np.round(frac), w_px) * a * (flat & ~water)
@@ -373,22 +386,79 @@ draw(ax, leaf_l(geoms_km(P[(P["highway"] != "track") & (P["sac"] <= 2)].geometry
      linewidths=0.6, linestyles=[(0, (3.0, 1.6))], zorder=3)
 draw(ax, leaf_l(geoms_km(P[(P["highway"] != "track") & (P["sac"] >= 3)].geometry)), colors="#111111",
      linewidths=0.55, linestyles=[(0, (0.8, 1.3))], zorder=3)
+road_cls = all_roads["highway"].map(lambda h: ROAD_CLASS.get(h, 4)).values
+not_leaf = lambda xy: ~in_leaf(xy)  # noqa: E731
+if SCHEMA == "none":
+    road_lines = {k: map_lines(geoms_km(all_roads[road_cls == k].geometry), part, mesh, x) for k in range(5)}
+    river_lines = map_lines(rivers, part, mesh, x)
+else:
+    from valleespyr.poster import schematic as sch
+
+    TOL = opt("tol-mm", 1.2) * KM_PER_MM
+    RAD = opt("radius-mm", 1.5) * KM_PER_MM
+    # leaves: the real roads
+    road_lines = {k: map_lines(geoms_km(all_roads[road_cls == k].geometry), part, mesh, x, keep=in_leaf)
+                  for k in range(5)}
+    # junction land: one network, every class together (junctions stay joined)
+    segs, cls = [], []
+    for k in range(5 if "--minor" in sys.argv else 4):  # minor streets: not in the diagram
+        ls_ = map_lines(geoms_km(all_roads[road_cls == k].geometry), part, mesh, x, keep=not_leaf)
+        segs += ls_
+        cls += [k] * len(ls_)
+    edges, ecls = sch.network(segs, cls)
+    orig = edges
+    TURN = opt("max-turn", 110.0)
+    edges = sch.despike(sch.simplify_edges(edges, TOL), TURN)
+    riv = sch.despike(sch.simplify_edges(map_lines(rivers, part, mesh, x, keep=not_leaf), TOL), TURN)
+    if SCHEMA == "simplify":
+        edges, riv = sch.smooth(edges, 3), sch.smooth(riv, 3)
+    else:
+        edges = sch.fillet(sch.octilinear(edges, orig), RAD)
+        riv = sch.fillet(sch.octilinear(riv), RAD)
+        if SCHEMA == "bundle":
+            main = [e for e, c in zip(edges, ecls) if c <= 3]
+            riv = [sch.bundle(r, main, opt("reach-mm", 3.0) * KM_PER_MM, opt("offset-mm", 0.9) * KM_PER_MM)
+                   for r in riv]
+            # the pull leaves a jitter along the roads' corners: generalise again
+            riv = sch.fillet(sch.octilinear(sch.despike(sch.simplify_edges(riv, 0.3 * KM_PER_MM), TURN)), RAD)
+    if "--dump" in sys.argv:
+        with open(OUT / "schema_dump.pkl", "wb") as f:
+            pickle.dump({"segs": segs, "cls": cls, "orig": orig, "edges": edges, "riv": riv}, f)
+    for e, c in zip(edges, ecls):
+        road_lines[c].append(e)
+    river_lines = map_lines(rivers, part, mesh, x, keep=in_leaf) + riv
+    print(f"schema {SCHEMA}: {len(segs)} road pieces -> {len(edges)} edges, tol {TOL * 1000:.0f} m")
 for k in (4, 3, 2, 1, 0):
-    sel = all_roads[all_roads["highway"].map(lambda h: ROAD_CLASS.get(h, 4)) == k]
-    segs = map_lines(geoms_km(sel.geometry), part, mesh, x)
+    segs = road_lines[k]
     c_col, c_w, f_col, f_w = ROAD_STYLE[k]
-    draw(ax, segs, colors=c_col, linewidths=c_w, capstyle="round", zorder=4 + (4 - k) * 0.1)
-    draw(ax, segs, colors=f_col, linewidths=f_w, capstyle="round", zorder=4.05 + (4 - k) * 0.1)
-draw(ax, map_lines(rivers, part, mesh, x), colors="#3d7fc4", linewidths=0.9, zorder=3.5)
+    draw(ax, segs, colors=c_col, linewidths=c_w, capstyle="round", joinstyle="round", zorder=4 + (4 - k) * 0.1)
+    draw(ax, segs, colors=f_col, linewidths=f_w, capstyle="round", joinstyle="round",
+         zorder=4.05 + (4 - k) * 0.1)
+draw(ax, river_lines, colors="#3d7fc4", linewidths=0.9, capstyle="round", joinstyle="round", zorder=3.5)
 
 pl = in_bbox(feats["places"])
-q = map_points(pts_km(pl), part, mesh, x)
+pl_rest = pts_km(pl)
+q = map_points(pl_rest, part, mesh, x)
+pl_leaf = in_leaf(pl_rest)
 style = {"town": (6.0, "bold", "#222", 2.4), "village": (4.0, "normal", "#333", 1.6),
          "hamlet": (2.6, "normal", "#555", 0.9)}
-for (px_, py_), kind, name in zip(q, pl["kind"], pl["name"]):
+for (px_, py_), kind, name, on_leaf in zip(q, pl["kind"], pl["name"], pl_leaf):
     if not np.isfinite(px_):
         continue
     fs, fw, col, ms = style[kind]
+    if SCHEMA != "none" and not on_leaf:
+        # a station: onto the nearest diagram road, white dot ringed black
+        best, bd = None, 3 * KM_PER_MM
+        for e in edges:
+            dd = np.hypot(e[:, 0] - px_, e[:, 1] - py_)
+            j = int(dd.argmin())
+            if dd[j] < bd:
+                best, bd = e[j], dd[j]
+        if best is not None:
+            px_, py_ = best
+        ax.plot(px_, py_, "o", ms=ms * 1.6, mfc="white", mec="#111", mew=0.6, zorder=8)
+        ax.text(px_ + 0.10, py_ + 0.06, name, fontsize=fs, fontweight=fw, color=col, zorder=8, path_effects=HALO)
+        continue
     ax.plot(px_, py_, "o", ms=ms, color="#222", mfc="white" if kind == "hamlet" else "#222", mew=0.3, zorder=8)
     ax.text(px_ + 0.08, py_ + 0.05, name, fontsize=fs, fontweight=fw, color=col, zorder=8, path_effects=HALO)
 xy = pts_km(peaks)
@@ -444,7 +514,7 @@ if FULL:  # what the window study leaves out: border, col springs, huts, lakes, 
 ax.set_xlim(VIEW[0], VIEW[2])
 ax.set_ylim(VIEW[1], VIEW[3])
 ax.axis("off")
-fname = OUT / f"{KEY}_style{'_full' if FULL else ''}{'_' + TAG if TAG else ''}.png"
+fname = OUT / f"{KEY}_style{'_full' if FULL else ''}{'_' + SCHEMA if SCHEMA != 'none' else ''}{'_' + TAG if TAG else ''}.png"
 fig.savefig(fname, dpi=dpi)
 plt.close(fig)
 print("wrote", fname, vshape)
