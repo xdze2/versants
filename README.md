@@ -72,6 +72,17 @@ See **[app_requirements.md](app_requirements.md)** for what the app does and
 its UI, and **[app_design.md](app_design.md)** for the technical choices,
 data sources, and algorithms behind it.
 
+## Running locally
+
+The site is static, so any file server works (opening `docs/index.html` via
+`file://` won't, since the page `fetch`es its JSON):
+
+```sh
+python3 -m http.server 8000 --directory docs
+```
+
+then open <http://localhost:8000/>.
+
 ## Status
 
 This repository is being rebuilt from scratch around the minimal scope

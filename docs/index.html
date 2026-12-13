@@ -860,10 +860,22 @@ window._catalogInitGeo = function (data, root, meta, labelsEl, esc, focusOn, ini
 
   fetch(dataUrl)
     .then(r => r.json())
-    .then(init)
     .catch(err => {
       document.body.innerHTML =
         '<p style="padding:20px;color:#a33">failed to load ' + dataUrl + ': ' + err + '</p>';
+      throw err;
+    })
+    .then(init)
+    .catch(err => {
+      // init errors (e.g. no WebGL for the map / 3D view) are not load errors
+      console.error(err);
+      const msg = document.createElement('p');
+      msg.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:9999;margin:0;' +
+        'padding:10px 20px;background:#fdecea;color:#a33';
+      msg.textContent = /WebGL/i.test(String(err))
+        ? 'WebGL is unavailable in this browser (enable hardware acceleration or try another browser): ' + err
+        : 'error while starting the app: ' + err;
+      document.body.appendChild(msg);
     });
 
   function init(data) {
