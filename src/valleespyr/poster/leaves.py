@@ -361,7 +361,7 @@ def extract_leaves(
     )
     rows, cols = np.nonzero(is_outlet)
     logger.info("%d leaf outlets (min %.1f km², road tol %d cells)", len(rows), min_area_km2, road_tol_cells)
-    outlets = [(int(r), int(c), "walk") for r, c in sorted(zip(rows, cols), key=lambda rc: -area[rc])]
+    outlets = [(int(r), int(c), "walk") for r, c in sorted(zip(rows, cols, strict=True), key=lambda rc: -area[rc])]
 
     # leaf catchments as one label raster (a mask per leaf would cost a grid each)
     nxt = np.where(has_down, nr * w + nc, -1).ravel()
@@ -374,7 +374,7 @@ def extract_leaves(
         is_road_outlet = river_mask & (leaf_up == 0) & (down_leaf > 0) & (area >= roaded_min_km2)
         rr, rc_ = np.nonzero(is_road_outlet)
         logger.info("%d roaded leaves (min %.1f km²)", len(rr), roaded_min_km2)
-        for r, c in sorted(zip(rr, rc_), key=lambda x: -area[x]):
+        for r, c in sorted(zip(rr, rc_, strict=True), key=lambda x: -area[x]):
             outlets.append((int(r), int(c), "road"))
         lab = _leaf_labels(outlets, nxt, cells, (h, w))
     boxes = ndimage.find_objects(lab + 1)  # leaf i: rows / cols of its bounding box
@@ -417,7 +417,7 @@ def extract_leaves(
     # a junction is a cell reached from >=2 distinct upstream cells used by paths
     preds: dict[tuple[int, int], set] = {}
     for path in paths_cells.values():
-        for a, b in zip(path, path[1:]):
+        for a, b in zip(path[:-1], path[1:], strict=True):
             preds.setdefault(b, set()).add(a)
     junctions = {cell for cell, ps in preds.items() if len(ps) >= 2}
     root_cell = (o_row, o_col)
@@ -502,7 +502,8 @@ def fetch_waterways(bbox: Bbox, cache_dir: Path = Path("data/raw/osm")) -> gpd.G
     w, s, e, n = (round(v, 4) for v in bbox)
     q = f'[out:json][timeout:180];way["waterway"~"^(river|stream)$"]["name"]({s},{w},{n},{e});out tags geom;'
     payload = _overpass(q, cache_dir / f"waterways_{w}_{s}_{e}_{n}.json")
-    recs = [{"osm": osm_id(el), "name": el["tags"]["name"], "geometry": LineString([(p["lon"], p["lat"]) for p in el["geometry"]])}
+    recs = [{"osm": osm_id(el), "name": el["tags"]["name"],
+             "geometry": LineString([(p["lon"], p["lat"]) for p in el["geometry"]])}
             for el in payload.get("elements", []) if len(el.get("geometry", [])) >= 2]
     return gpd.GeoDataFrame(recs, geometry="geometry", crs=4326)
 
@@ -545,7 +546,7 @@ def leaf_contours(tree: LeafTree, dem_path: Path, *, interval: float = 100.0, sm
             fig, ax = plt.subplots()
             cs = ax.contour(xs, ys, z, levels=levels)
             lf.contours = []
-            for lev, segs in zip(cs.levels, cs.allsegs):
+            for lev, segs in zip(cs.levels, cs.allsegs, strict=True):
                 lines = [s for s in segs if len(s) >= 2]
                 if not lines:
                     continue

@@ -1,24 +1,9 @@
-# Poster pipeline
+# Architecture
 
 The fractured-map poster: the leaves (road-free side valleys) drawn as lifted relief blocks, and the
 junction land drawn as flat paper with roads or a road diagram on it. The aim is a pipeline that renders
 the whole French side (Hendaye → Collioure) without huge memory, and outputs both a zoomable web map and a
 print poster, with hand tuning through patches.
-
-For the current state of the work and the next tasks, see [handoff.md](handoff.md).
-
-## History
-
-| Commit | What |
-|---|---|
-| `2372984` | Refactor: shared package modules (`sheet`, `layers`, `overlays`, `style`, `maps`). |
-| `2711d2d` | Print units: the figure is the printed page, symbol sizes in pt, raster ink in mm (`km_per_mm` = page scale). |
-| `78cd26f` | Memory: one leaf label raster (pointer jumping) instead of a mask per leaf; no unused shade pass. |
-| `b578edb` | `tarbes_andorre` map entry. |
-| `732867b` | `extract_leaves` runs on each river's catchment window (642 s → 188 s, +2.9 → +1.5 GB). |
-| `a976831` | **Vector dataset** `vectors.py`: every layer in page mm with stable ids → `poster.gpkg`. |
-| `c0d54b4` | **Label placement** `labels.py` + hand patches. |
-| `075872e` | **Leaf relief raster** `leafrelief.py` and the **web map** `web.py`. |
 
 ## The pipeline
 
@@ -43,9 +28,9 @@ valleespyr poster style <map>     raster style study (window or --full)    → <
   `web` reuse the params stored in `poster.json` by `vectors`, so shadows and relief stay consistent.
 - **Code:** `poster/cli.py` (click group, registered in `valleespyr.cli`), `poster/pipeline.py` (one
   function per stage), `poster/preview.py` (the PNG previews).
-- **Profiling:** `tools/memprof.py` (peak RSS per wrapped function).
 - **Modules:** in `src/valleespyr/poster/`.
   - `leaves.py`: leaf extraction and the junction tree.
+  - `geo.py`: lon/lat to Lambert-93 km, the working frame.
   - `fracture.py`: partition, mesh, solve, `map_lines(return_src=)`, `warp_raster`.
   - `sheet.py`: the solved map, loaded from pickles.
   - `layers.py`: OSM and IGN layers. Every row has an `osm` id; streams have `src`.
@@ -57,6 +42,11 @@ valleespyr poster style <map>     raster style study (window or --full)    → <
   - `labels.py`: `place` and `load_patches`.
   - `leafrelief.py`: `render` (the leaves' relief raster, by blocks) and `render_block`.
   - `web.py`: the web frame, `vector_tiles`, `raster_tiles`, `style`, `site`, `serve`; `viewer.html`.
+- **Inputs** (downloaded on demand, cached in `data/raw/`):
+  - `hydro/dem.py`: Copernicus GLO-30 from its public S3 bucket, and the hydrological conditioning;
+  - `poster/access.py`, `poster/leaves.py`, `poster/maplayers.py`: OSM over Overpass, ESA WorldCover;
+  - `sources/ign.py`: the IGN BD TOPO stream segments (`valleespyr fetch-streams`, fetched once).
+- **Rendering helpers:** `render/hillshade.py` (hillshade, slope, their "deux soleils" blend).
 
 ### Vector dataset (`vectors.build`)
 
@@ -82,8 +72,8 @@ valleespyr poster style <map>     raster style study (window or --full)    → <
   `flat` gets `branch`, `level`, `river`, `name`, `fill`; `flat_edge` is split per branch with a darker
   `color`. `branch_share=0` gives one flat fill.
 - **Sun:** `StyleParams.az = 292.5` (west-north-west), `alt = 35`, for the vector shadows, the relief raster
-  and the fracture preview's hillshade. The sun came from the WSW (247.5°) before: light from the bottom of
-  the map made valleys read as ridges.
+  and the fracture preview's hillshade. It lights from the top of the map: light from the bottom makes
+  valleys read as ridges.
 - **Sky view (`style.sky_view`, in `leaf_light`):** the share of the sky each leaf pixel sees, from horizon
   angles in 16 directions up to `sky_km = 2` km, on a ~40 m grid (milliseconds). It is the cue that tells a
   valley from a ridge whatever the sun. Relative to a fixed `sky_ref = 0.72` (the median on the Neste
@@ -126,7 +116,7 @@ valleespyr poster style <map>     raster style study (window or --full)    → <
   - Example: `config/posters/patches/neste.yaml`. It includes the stale id `n1` on purpose; remove it
     once it's no longer needed as a demonstration.
 - **Results:** Neste 395 of 434 shown; Tarbes → Andorra 2171 of 2941 at A0.
-- **Tests:** `tests/test_poster_labels.py`. The full suite is 146 tests.
+- **Tests:** `tests/test_poster_labels.py`.
 
 ### Leaf relief raster (`leafrelief.render`)
 
@@ -141,8 +131,6 @@ valleespyr poster style <map>     raster style study (window or --full)    → <
   COG in EPSG:3857 of the web frame below: page mm = metres / 100.
 - **Cast shadows:** the height field is `lift + vs·z` on leaves, 0 elsewhere (the paper never shades a
   leaf). That equals `render_raster`'s field on leaves wherever the leaf stands above its paper.
-- `_Sun.horizon` now slices a padded copy per step instead of gathering. It gives the same result
-  (tested) and is faster for `poster style` too.
 
 ### Web map (`web.py`, `poster web`)
 
@@ -178,7 +166,7 @@ triangles.
 
 | Stage | Time | Extra peak |
 |---|---|---|
-| DEM condition (whole bbox) | | **+1.9 GB**: now the largest upstream |
+| DEM condition (whole bbox) | | **+1.9 GB**: the largest upstream |
 | extract_leaves (Garonne window) | 188 s for all leaves | +1.46 GB |
 | layers load | | +0.6–0.7 GB |
 | solve | 123 s, 60 iterations | +0.73 GB |
@@ -194,13 +182,13 @@ ray-march and savefig. The solve is not the problem.
   it are not in the web map or the gpkg. The viewer needs the CDNs (MapLibre, pmtiles, glyphs) and the fonts differ
   from matplotlib's (Noto vs DejaVu), so label widths differ slightly from the placement's boxes.
 - **Leaf relief:** leaf-on-leaf shadows longer than the halo are cut. The vector `shadows` are drawn
-  under the leaves, so a leaf's drop shadow onto a neighbouring leaf is not shown (as before).
+  under the leaves, so a leaf's drop shadow onto a neighbouring leaf is not shown.
 
 - **Neste bbox:** it clips the catchment on its east edge. One leaf touches the last grid column.
 - **Same-name places:** two labels read "Cazaux-Debat" near Avajan / Ris. It may be a duplicate place in
   OSM; check.
 - **Diagram:**
-  - bridges are consistent (`schematic.node_together` + fallback, see below), but a river hugging a road
+  - bridges are consistent (`schematic.node_together` + fallback), but a river hugging a road
     falls back to its detailed line between its bridges, wiggly beside the clean road; the planned
     fix is shared edges with offsets;
   - river and road are generalised separately, which gives staggered steps;
@@ -214,17 +202,13 @@ ray-march and savefig. The solve is not the problem.
     on Tarbes → Andorra at A0.
 - **Stable ids:** leaf and junction keys (`L<n>`, `J<row>_<col>`) depend on the bbox grid and on
   numbering. Leaf ids use outlet lon/lat, but river and corridor ids still use these keys.
-- **Lint:** several pre-existing violations in `fracture.py`, `fan.py`, `pack.py` and `spread.py`. Lint new
-  code with `ruff check --ignore E501 <files>`.
 
-## Next steps (agreed direction)
+## Next steps
 
-1. ~~Leaf relief as a raster clipped to `leaves`~~: done, `leafrelief.py`.
-2. ~~Web viewer~~: done, `web.py` + `poster web`.
-3. **Print backend.** SVG/PDF from the gpkg plus the leaf raster, or QGIS.
-4. **Labels.** Avoid lines; add a drop policy by rank; maybe leader lines.
-5. **Diagram.** Rework as shared edges with line offsets.
-6. **Scale to Hendaye → Collioure.**
+1. **Print backend.** SVG/PDF from the gpkg plus the leaf raster, or QGIS.
+2. **Labels.** Avoid lines; add a drop policy by rank; maybe leader lines.
+3. **Diagram.** Rework as shared edges with line offsets.
+4. **Scale to Hendaye → Collioure.**
    - Condition the DEM per river on windows aligned to a shared lattice: the whole-bbox conditioning
      would be about 6 GB.
    - Read layers by bbox from GeoParquet.
@@ -232,7 +216,6 @@ ray-march and savefig. The solve is not the problem.
 
 ## Tools
 
-- `tools/memprof.py` reports the peak RSS per wrapped function. It resets `VmHWM` through
-  `/proc/self/clear_refs` and propagates nested peaks.
 - Image checks: downscale or crop the PNGs with PIL. Set `Image.MAX_IMAGE_PIXELS=None` for the big ones.
-- Generated outputs live in `build/` (gitignored); old experiments in `archive/` (gitignored).
+- Generated outputs live in `build/` (gitignored).
+- `tools/cdp.py` checks a web map headless (console errors, screenshot): `python tools/cdp.py URL [seconds] [shot.png]`.

@@ -52,6 +52,7 @@ def leaves(m: dict, *, min_area_km2: float = 3.0, road_tol_cells: int = 10) -> N
     import geopandas as gpd
 
     from ..hydro.dem import condition, fetch_dem_s3
+    from ..sources.ign import STREAMS
     from .leaves import (
         departmental,
         extract_leaves,
@@ -74,7 +75,7 @@ def leaves(m: dict, *, min_area_km2: float = 3.0, road_tol_cells: int = 10) -> N
     if m["names"] in ("osm", "mixed"):
         name_leaves(tree, fetch_waterways(bbox), "name")
     if m["names"] in ("ign", "mixed"):  # IGN wins where it covers
-        troncons = gpd.read_parquet("data/raw/troncon_hydrographique_pyrenees.parquet").cx[
+        troncons = gpd.read_parquet(STREAMS).cx[
             bbox[0] : bbox[2], bbox[1] : bbox[3]]
         name_leaves(tree, troncons)
     leaf_contours(tree, dem)
@@ -210,5 +211,6 @@ def style(m: dict, *, view=None, full: bool = False, px_km: float | None = None,
     p = style_params(over)
     if not full and view is None:
         view = (476.0, 6199.0, 490.0, 6209.0)
-    name = f"{m['key']}_style{'_full' if full else ''}{'_' + p.schema if p.schema != 'none' else ''}{'_' + tag if tag else ''}"
+    suffix = ("_full" if full else "") + (f"_{p.schema}" if p.schema != "none" else "") + (f"_{tag}" if tag else "")
+    name = f"{m['key']}_style{suffix}"
     render(Sheet.load(m["out"]), m, None if full else view, p, m["out"] / f"{name}.png", km_per_mm=km_per_mm)

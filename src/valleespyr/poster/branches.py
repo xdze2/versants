@@ -17,8 +17,8 @@ from dataclasses import dataclass
 import numpy as np
 import shapely
 
+from .geo import to_km
 from .leaves import LeafTree
-from .spread import _km
 
 # pale tints for the junction land, read as paper; the outline is the same hue, darker
 PALETTE = [
@@ -44,7 +44,7 @@ class Branch:
 
 def subtree_area(tree: LeafTree) -> dict[str, float]:
     """km² drained by each node: its leaves and corridors upstream."""
-    corr = {e: _km(p).area for e, p in tree.corridors.items()}
+    corr = {e: to_km(p).area for e, p in tree.corridors.items()}
     area: dict[str, float] = {}
     for root in (k for k in tree.nodes if k.startswith("root")):
         stack = [(root, False)]

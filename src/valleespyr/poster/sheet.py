@@ -15,8 +15,8 @@ from pathlib import Path
 import numpy as np
 
 from .fracture import Mesh, Partition, map_lines, map_points
+from .geo import to_km
 from .leaves import LeafTree
-from .spread import _km
 
 
 @dataclass
@@ -79,7 +79,7 @@ class Sheet:
         """WGS84 line geometries -> rest-frame km polylines, densified to a third of a cell."""
         out = []
         for g in geoms:
-            g = _km(g)
+            g = to_km(g)
             for ln in getattr(g, "geoms", [g]):
                 out.append(np.asarray(ln.segmentize(self.part.h / 3).coords))
         return out
@@ -87,4 +87,4 @@ class Sheet:
 
 def pts_km(gdf) -> np.ndarray:
     """WGS84 point GeoDataFrame -> (n, 2) rest-frame km."""
-    return np.array([[_km(g).x, _km(g).y] for g in gdf.geometry]).reshape(-1, 2)
+    return np.array([[to_km(g).x, to_km(g).y] for g in gdf.geometry]).reshape(-1, 2)

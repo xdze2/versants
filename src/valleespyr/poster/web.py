@@ -198,7 +198,8 @@ def style(meta: dict, *, raster: bool, minzoom: int = 8, maxzoom: int = 14,
         layer("grid", "line", "grid", {"line-color": _hex(GRID_COL), "line-width": _mm(prm["grid_line_mm"])}),
         layer("flat", "fill", "flat", {"fill-color": ["coalesce", ["get", "fill"], _hex((0.93, 0.945, 0.87))]}),
         layer("shadows", "fill", "shadows", {"fill-color": _hex((0.30, 0.32, 0.45)), "fill-opacity": 0.28}),
-        layer("flat_edge", "line", "flat_edge", {"line-color": ["coalesce", ["get", "color"], "#111"], "line-width": _mm(prm["outline_mm"])}),
+        layer("flat_edge", "line", "flat_edge", {"line-color": ["coalesce", ["get", "color"], "#111"],
+                                                 "line-width": _mm(prm["outline_mm"])}),
     ]
     if raster:
         L.append({"id": "leaves", "type": "raster", "source": "leaves",
@@ -246,7 +247,8 @@ def style(meta: dict, *, raster: bool, minzoom: int = 8, maxzoom: int = 14,
         "text-size": _pt(["get", "size_pt"], cap=255), "text-anchor": ["get", "anchor"],
         "text-max-width": 100, "text-line-height": 1.15, "text-allow-overlap": True,
         "text-ignore-placement": True, "text-padding": 0}))
-    L[-1]["layout"]["text-font"] = ["case", ["==", ["get", "font"], "Noto Sans Italic"], ["literal", ["Noto Sans Italic"]],
+    L[-1]["layout"]["text-font"] = ["case",
+                                    ["==", ["get", "font"], "Noto Sans Italic"], ["literal", ["Noto Sans Italic"]],
                                     ["==", ["get", "font"], "Noto Sans Medium"], ["literal", ["Noto Sans Medium"]],
                                     ["literal", ["Noto Sans Regular"]]]
 

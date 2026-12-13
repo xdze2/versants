@@ -25,6 +25,7 @@ def fracture_png(sheet, lay, m: dict, x: np.ndarray, fname: Path, title: str, bg
     """The sheet with nodes at ``x`` (the solve, or ``mesh.rest`` for the map at rest)."""
     from ..hydro.dem import fetch_dem_s3
     from .fracture import warp_raster
+    from .geo import to_km
     from .layers import N_ROAD_CLASSES, rivers_km, road_class
     from .maplayers import carmap_texture, fetch_worldcover, hiking_texture, landcover, relief
     from .overlays import (
@@ -43,7 +44,6 @@ def fracture_png(sheet, lay, m: dict, x: np.ndarray, fname: Path, title: str, bg
         paper_figure,
     )
     from .sheet import pts_km
-    from .spread import _km
     from .style import page_scale
 
     part, mesh, tree = sheet.part, sheet.mesh, sheet.tree
@@ -73,7 +73,7 @@ def fracture_png(sheet, lay, m: dict, x: np.ndarray, fname: Path, title: str, bg
     # leaves: hiking map
     for i, k in enumerate(part.keys):
         if k.startswith("L"):
-            poly = _km(tree.leaves[int(k[1:])].polygon)
+            poly = to_km(tree.leaves[int(k[1:])].polygon)
             poly = max(getattr(poly, "geoms", [poly]), key=lambda p: p.area)
             pts = np.asarray(poly.exterior.segmentize(part.h / 3).coords)
             draw(ax, sheet.lines([pts], x, region=i), colors="#6b5a48", linewidths=0.8, zorder=2)

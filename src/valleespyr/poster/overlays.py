@@ -16,8 +16,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.collections import LineCollection
 
+from .geo import to_km
 from .sheet import Sheet, pts_km
-from .spread import _km
 
 HALO = [pe.withStroke(linewidth=1.6, foreground=(1, 1, 1, 0.75))]
 
@@ -151,7 +151,7 @@ def draw_leaf_names(ax, sheet: Sheet, x=None, color="#5a3d22", alpha=0.75):
         lf = sheet.tree.leaves[int(k[1:])]
         if not lf.name:
             continue
-        rp = _km(lf.polygon).representative_point()
+        rp = to_km(lf.polygon).representative_point()
         q = sheet.points(np.array([[rp.x, rp.y]]), x, region=i)[0]
         if np.isfinite(q[0]):
             label(ax, q[0], q[1], short(lf.name).upper(), fontsize=6.0, ha="center", va="center", color=color,

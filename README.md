@@ -66,8 +66,8 @@ The largest sheet so far runs from Tarbes to Andorra and covers four rivers
 4. **Web.** The vectors and the relief are tiled into PMTiles, with a
    MapLibre style and viewer. The site is static and needs no server.
 
-The pipeline is described in [notes/poster.md](notes/poster.md); work in
-progress is in [notes/handoff.md](notes/handoff.md).
+The pipeline, its data formats and its design choices are described in
+[ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Running
 
@@ -93,18 +93,15 @@ Hand label patches live in `config/posters/patches/<map>.yaml`.
 
 - **Downloaded on demand:** the DEM, OSM and WorldCover inputs are cached in
   `data/raw/`.
-- **Fetched once:** the IGN stream segments, in lon/lat (the posters filter
-  them by a lon/lat box):
+- **Fetched once:** the IGN stream segments, over the union of the maps'
+  boxes (or `--bbox W,S,E,N`). Run it again after adding a map further out:
 
   ```sh
-  uv run valleespyr wfs dump --layer BDTOPO_V3:troncon_hydrographique --srs EPSG:4326 \
-      --bbox=-0.82,42.57,0.68,43.57 -o data/raw/troncon_hydrographique_pyrenees.parquet
+  uv run valleespyr fetch-streams
   ```
 
-  - The extent above is the current file's: IGN names stop at 0.676°E, so
-    maps further east use OSM names (`names: osm` or `mixed`).
-  - Without `--bbox`, the extent comes from
-    [config/study_area.yaml](config/study_area.yaml).
+  Where a map reaches beyond IGN's coverage (Spain, Andorra), name its
+  leaves from OSM (`names: osm` or `mixed`).
 
 To publish the web maps to the GitHub Pages site, run
 `uv run valleespyr poster publish neste tarbes_andorre` (or `make publish`).
@@ -123,7 +120,3 @@ Still to do:
 - a print backend (SVG/PDF);
 - better label placement;
 - the whole French side, from Hendaye to Collioure.
-
-An earlier version of this project was a web catalogue for browsing the
-range river by river: a drainage-tree selector, a map, and 3D terrain blocks.
-It has been removed; it is in the git history up to commit `344b0a7`.

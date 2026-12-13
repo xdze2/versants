@@ -41,8 +41,8 @@ from scipy import ndimage
 from scipy.sparse.linalg import factorized
 from scipy.spatial import cKDTree
 
+from .geo import to_km
 from .leaves import LeafTree
-from .spread import _km
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +101,7 @@ class Partition:
 
 def build_partition(tree: LeafTree, *, cell_km: float = 0.15, min_island_cells: int = 12) -> Partition:
     """Label raster of leaves + corridors over the catchment."""
-    cat = _km(tree.catchment)
+    cat = to_km(tree.catchment)
     minx, miny, maxx, maxy = cat.bounds
     h = cell_km
     x0, y1 = minx - 2 * h, maxy + 2 * h
@@ -116,12 +116,12 @@ def build_partition(tree: LeafTree, *, cell_km: float = 0.15, min_island_cells: 
     for e, g in tree.corridors.items():
         keys.append(f"C:{e[0]}>{e[1]}")
         kinds.append("corridor")
-        shapes.append(_km(g))
+        shapes.append(to_km(g))
         groups.append(gid.get(river_of.get(e[0]), 0))
     for lf in tree.leaves:
         keys.append(f"L{lf.id}")
         kinds.append(lf.kind)
-        shapes.append(_km(lf.polygon))
+        shapes.append(to_km(lf.polygon))
         groups.append(gid.get(getattr(lf, "river", None), 0))
     # corridors first, leaves drawn over them (last wins)
     lab = features.rasterize(((g, i + 1) for i, g in enumerate(shapes)), out_shape=(H, W), transform=tr,
@@ -233,10 +233,10 @@ def find_pins(part: Partition, tree: LeafTree, *, roads=None, paths=None, bond_s
 
     layers = []
     if roads is not None and len(roads):
-        layers.append(("road", [_km(g) for g in roads.geometry]))
+        layers.append(("road", [to_km(g) for g in roads.geometry]))
     if paths is not None and len(paths):
         easy = paths[paths["sac"] <= bond_sac]
-        layers.append(("path", [_km(g) for g in easy.geometry]))
+        layers.append(("path", [to_km(g) for g in easy.geometry]))
     for kind, geoms in layers:
         net = _rasterize_lines(part, geoms) & (lab >= 0)
         memo: dict[tuple[int, int], bool] = {}
@@ -356,11 +356,11 @@ def build_mesh(part: Partition, *, pin_node_km: float = 0.45, crack_corridors: b
     bH[1:-1, 1:-1] = bonded_h
     bV = np.zeros((H + 1, W + 2), bool)
     bV[1:-1, 1:-1] = bonded_v
-    I, J = np.meshgrid(np.arange(H + 1), np.arange(W + 1), indexing="ij")
-    slots = np.stack([labp[I, J], labp[I, J + 1], labp[I + 1, J], labp[I + 1, J + 1]], -1)  # (H+1, W+1, 4)
+    R, C = np.meshgrid(np.arange(H + 1), np.arange(W + 1), indexing="ij")
+    slots = np.stack([labp[R, C], labp[R, C + 1], labp[R + 1, C], labp[R + 1, C + 1]], -1)  # (H+1, W+1, 4)
     valid = slots >= 0
     # links between slots: (NW,NE) north, (NE,SE) east, (SE,SW) south, (SW,NW) west
-    links = np.stack([bH[I, J], bV[I, J + 1], bH[I + 1, J], bV[I, J]], -1)
+    links = np.stack([bH[R, C], bV[R, C + 1], bH[R + 1, C], bV[R, C]], -1)
     link_pairs = [(0, 1), (1, 3), (3, 2), (2, 0)]
     nval = valid.sum(-1)
     # simple: every link between two valid slots holds
@@ -377,13 +377,13 @@ def build_mesh(part: Partition, *, pin_node_km: float = 0.45, crack_corridors: b
     for s in range(4):
         m = simple & valid[..., s]
         copy[..., s][m] = sid[m]
-    rest = [np.column_stack([part.x0 + J[simple] * h, part.y1 - I[simple] * h])]
+    rest = [np.column_stack([part.x0 + C[simple] * h, part.y1 - R[simple] * h])]
     nxt = n_simple
     crack_a, crack_b, crack_n, crack_lab, extra = [], [], [], [], []
-    for i, j in zip(*np.nonzero(need & (nval > 0))):
+    for i, j in zip(*np.nonzero(need & (nval > 0)), strict=True):
         par = list(range(4))
 
-        def find(x):
+        def find(x, par=par):
             while par[x] != x:
                 x = par[x]
             return x
@@ -745,7 +745,7 @@ def warp_raster(mesh: Mesh, x: np.ndarray, src: np.ndarray, src_tr: Affine, out_
     size = np.maximum(hi - lo, 1).max(1)
     keyv = np.zeros(len(mesh.tris)) if order_key is None else np.asarray(order_key)
     bins = 2 ** np.ceil(np.log2(size)).astype(int)
-    for key, B in sorted({(k, b) for k, b in zip(keyv.tolist(), bins.tolist())}):
+    for key, B in sorted({(k, b) for k, b in zip(keyv.tolist(), bins.tolist(), strict=True)}):
         sel_all = np.nonzero((keyv == key) & (bins == B))[0]
         chunk = max(1, int(4e6 // (B * B)))
         for s0 in range(0, len(sel_all), chunk):

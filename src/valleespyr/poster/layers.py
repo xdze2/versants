@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, replace
-from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
@@ -19,13 +18,13 @@ import pandas as pd
 import shapely
 from pyproj import Transformer
 
+from ..sources.ign import STREAMS
 from .access import fetch_access, fetch_peaks
 from .leaves import LeafTree, fetch_roads, fetch_waterways
 from .maplayers import fetch_features
 
 logger = logging.getLogger(__name__)
 
-IGN_STREAMS = Path("data/raw/troncon_hydrographique_pyrenees.parquet")
 
 # road class: lower = more important
 ROAD_CLASS = {"motorway": 0, "trunk": 0, "motorway_link": 0, "trunk_link": 0, "primary": 1, "primary_link": 1,
@@ -48,7 +47,7 @@ def load_streams(bbox, names: str) -> gpd.GeoDataFrame:
         except RuntimeError as exc:
             logger.warning("no streams: %s", exc)
             return gpd.GeoDataFrame(geometry=[], crs=4326)
-    streams = gpd.read_parquet(IGN_STREAMS).cx[bbox[0] : bbox[2], bbox[1] : bbox[3]].to_crs(4326)
+    streams = gpd.read_parquet(STREAMS).cx[bbox[0] : bbox[2], bbox[1] : bbox[3]].to_crs(4326)
     streams["src"] = "ign:" + streams["cleabs"]
     if names == "mixed":
         osm = fetch_waterways(bbox).to_crs(2154)

@@ -101,7 +101,8 @@ try:
         meth = m.get("method")
         if meth == "Runtime.consoleAPICalled":
             p = m["params"]
-            print("console." + p["type"], " ".join(str(a.get("value", a.get("description", ""))) for a in p["args"])[:600])
+            args = " ".join(str(a.get("value", a.get("description", ""))) for a in p["args"])
+            print("console." + p["type"], args[:600])
         elif meth == "Runtime.exceptionThrown":
             d = m["params"]["exceptionDetails"]
             print("EXCEPTION", d.get("text"), (d.get("exception") or {}).get("description", "")[:600])

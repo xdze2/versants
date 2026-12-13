@@ -35,10 +35,10 @@ from pyproj import Transformer
 
 from ..hydro.dem import fetch_dem_s3
 from . import schematic as sch
+from .geo import to_km
 from .layers import N_ROAD_CLASSES, Layers, rivers_km, road_class
 from .overlays import short
 from .sheet import Sheet, pts_km
-from .spread import _km
 from .style import StyleParams, full_window, road_diagram
 
 logger = logging.getLogger(__name__)
@@ -374,8 +374,9 @@ def build(sheet: Sheet, lay: Layers, m: dict, p: StyleParams, km_per_mm: float) 
 
     def label(id_, kind, at, text, size, dx=0.0, dy=0.0, ha="left", va="baseline", color="#222",
               weight="normal", style="normal", rank=5):
-        labels.append({"id": f"label:{id_}", "of": id_, "kind": kind, "text": text, "size_pt": size, "dx_pt": dx, "dy_pt": dy,
-                       "ha": ha, "va": va, "color": color, "weight": weight, "style": style, "rank": rank,
+        labels.append({"id": f"label:{id_}", "of": id_, "kind": kind, "text": text, "size_pt": size,
+                       "dx_pt": dx, "dy_pt": dy, "ha": ha, "va": va, "color": color, "weight": weight, "style": style,
+                       "rank": rank,
                        "geometry": shapely.Point(at)})
 
     from .overlays import PLACE_STYLE
@@ -394,8 +395,8 @@ def build(sheet: Sheet, lay: Layers, m: dict, p: StyleParams, km_per_mm: float) 
         at = fr.mm(q)
         rows.append({"id": o, "kind": kind_, "name": name, "station": station, "geometry": shapely.Point(at)})
         fs, fw, col, _ms = PLACE_STYLE[kind_]
-        label(o, "station" if station else "place", at, name, fs, 2.9 if station else 2.3, 1.8 if station else 1.4, color=col, weight=fw,
-              rank=rank[kind_])
+        label(o, "station" if station else "place", at, name, fs, 2.9 if station else 2.3,
+              1.8 if station else 1.4, color=col, weight=fw, rank=rank[kind_])
     L["places"] = _gdf(rows)
 
     pk = lay.peaks
@@ -440,7 +441,7 @@ def build(sheet: Sheet, lay: Layers, m: dict, p: StyleParams, km_per_mm: float) 
         lf = tree.leaves[int(k[1:])]
         if not lf.name:
             continue
-        rp = _km(lf.polygon).representative_point()
+        rp = to_km(lf.polygon).representative_point()
         q = sheet.points(np.array([[rp.x, rp.y]]), region=i)[0]
         if np.isfinite(q[0]):
             label(f"leaf:{lf.lon:.4f},{lf.lat:.4f}", "leaf", fr.mm(q), short(lf.name).upper(), 6.0, ha="center",
