@@ -193,17 +193,56 @@ class _Sun:
         k = 1.0 / max(abs(cs), abs(rs))
         cs, rs = cs * k, rs * k
         step = np.hypot(cs, rs) * self.d_m
+        n = int(max_km * 1000 / step)
         best = np.full(Hf.shape, -np.inf)
-        rr, cc = np.indices(Hf.shape)
-        for i in range(1, int(max_km * 1000 / step) + 1):
-            r2 = np.clip(np.round(rr + i * rs).astype(int), 0, Hf.shape[0] - 1)
-            c2 = np.clip(np.round(cc + i * cs).astype(int), 0, Hf.shape[1] - 1)
-            np.maximum(best, (Hf[r2, c2] - Hf) / (i * step), out=best)
+        if n < 1:
+            return best
+        # every pixel steps by the same offset: slice a copy padded with the edge
+        # values (= indices clipped to the array) instead of gathering
+        H, W = Hf.shape
+        pr, pc = int(np.ceil(n * abs(rs))) + 1, int(np.ceil(n * abs(cs))) + 1
+        P = np.pad(Hf, ((pr, pr), (pc, pc)), mode="edge")
+        for i in range(1, n + 1):
+            dr, dc = pr + int(np.round(i * rs)), pc + int(np.round(i * cs))
+            np.maximum(best, (P[dr : dr + H, dc : dc + W] - Hf) / (i * step), out=best)
         return best
 
     def soft_lit(self, hz, deg):
         """1 lit, 0 shadow; a sun disc of ``deg`` degrees softens the edge."""
         return np.clip((self.t - hz) / (np.tan(self.alt + np.radians(deg)) - self.t) * 0.5 + 0.5, 0, 1)
+
+
+def leaf_light(alb, zw, water, leaf, lit, sun: _Sun, p: StyleParams, mm_px: float,
+               rim_src: np.ndarray | None = None) -> np.ndarray:
+    """The lit colour (H, W, 3) of the leaves: albedo ``alb`` under warm sun and
+    cool sky on the exaggerated relief ``zw`` (m), times the cast-shadow light
+    ``lit`` (1 lit, 0 shadow); lakes ``water`` stay flat. A fine rim lights the
+    sheet's edge on the sun side and darkens it on the other, along ``rim_src``
+    (the leaf mask, or a soft coverage of it). Pixels off ``leaf`` are garbage."""
+    # relief shading: exaggerated terrain, extended past the rim with the
+    # nearest leaf height (no fake cliff at the edge)
+    _, (ir, ic) = ndimage.distance_transform_edt(~leaf, return_indices=True)
+    Hs = ndimage.gaussian_filter(p.ex * zw[ir, ic], 0.8)
+    del ir, ic
+    gr, gc = np.gradient(Hs, sun.d_m)
+    nx, ny, nz = -gc, gr, np.ones_like(Hs)  # row grows southward
+    nn = np.sqrt(nx * nx + ny * ny + nz * nz)
+    lam = np.clip((nx * sun.vec[0] + ny * sun.vec[1] + nz * sun.vec[2]) / nn, 0, 1)
+    sky = (1 + nz / nn) / 2  # hemisphere light: flats bright, steeps darker
+    del Hs, gr, gc, nx, ny, nz, nn
+
+    albl = alb.astype(np.float64)
+    # light relative to flat ground in full sun: 1 on the flat, >1 on sunward slopes
+    sunlit = (lam / np.sin(sun.alt) * lit)[..., None]
+    rgb = albl * (p.amb * (0.6 + 0.4 * sky)[..., None] * SKY / SKY.max() + p.gain * sunlit * SUN)
+    rgb = np.where(water[..., None], albl * (0.8 + 0.2 * lit[..., None]), rgb)  # lakes: flat
+    del albl, sunlit, lam, sky
+    # a fine dark rim on the shadow side and a light one on the sun side: the sheet's edge
+    rim = ndimage.gaussian_filter((leaf if rim_src is None else rim_src).astype(float), p.rim_mm * mm_px)
+    gry, grx = np.gradient(rim)
+    edge = np.clip(-(grx * sun.sx - gry * sun.sy) * 4, -1, 1)  # >0 facing the sun
+    return np.where((edge > 0)[..., None], rgb + (1 - rgb) * 0.5 * edge[..., None],
+                    rgb * (1 + 0.45 * edge[..., None]))
 
 
 def render_raster(sheet: Sheet, bbox, win: Window, p: StyleParams, km_per_mm: float) -> np.ndarray:
@@ -238,18 +277,7 @@ def render_raster(sheet: Sheet, bbox, win: Window, p: StyleParams, km_per_mm: fl
     water = img[..., 7] > 0.5
     sun = _Sun(p, PX * 1000)
 
-    # 1. relief shading inside the leaves: exaggerated terrain, extended past the
-    #    rim with the nearest leaf height (no fake cliff at the edge)
-    _, (ir, ic) = ndimage.distance_transform_edt(~leaf, return_indices=True)
-    Hs = ndimage.gaussian_filter(p.ex * zw[ir, ic], 0.8)
-    gr, gc = np.gradient(Hs, sun.d_m)
-    nx, ny, nz = -gc, gr, np.ones_like(Hs)  # row grows southward
-    nn = np.sqrt(nx * nx + ny * ny + nz * nz)
-    lam = np.clip((nx * sun.vec[0] + ny * sun.vec[1] + nz * sun.vec[2]) / nn, 0, 1)
-    sky = (1 + nz / nn) / 2  # hemisphere light: flats bright, steeps darker
-    del Hs, gr, gc, nx, ny, nz, nn
-
-    # 2. one height field for every cast shadow, in leaves and on the paper. The
+    # one height field for every cast shadow, in leaves and on the paper. The
     #    paper lies at the junction land's own height, smoothed hard (a plane per
     #    valley); a leaf stands LIFT above it plus its relief at scale VS, so a
     #    summit on the rim throws a long shadow and a col a short one.
@@ -279,20 +307,7 @@ def render_raster(sheet: Sheet, bbox, win: Window, p: StyleParams, km_per_mm: fl
     logger.info("leaf in cast shadow: %.0f%%, paper in shadow: %.0f%%, shadow reach <= %.1f km",
                 100 * (lit[leaf] < 0.5).mean(), 100 * (lit[~leaf] < 0.5).mean(), reach)
 
-    # ------------------------------------------------------------ light
-    albl = img[..., 0:3].astype(np.float64)
-    # light relative to flat ground in full sun: 1 on the flat, >1 on sunward slopes
-    sunlit = (lam / np.sin(sun.alt) * lit)[..., None]
-    leaf_rgb = albl * (p.amb * (0.6 + 0.4 * sky)[..., None] * SKY / SKY.max() + p.gain * sunlit * SUN)
-    leaf_rgb = np.where(water[..., None], albl * (0.8 + 0.2 * lit[..., None]), leaf_rgb)  # lakes: flat
-    del albl, sunlit, lam, sky
-    # a fine dark rim on the shadow side and a light one on the sun side: the sheet's edge
-    rim = ndimage.gaussian_filter(leaf.astype(float), p.rim_mm * mm_px)
-    gry, grx = np.gradient(rim)
-    edge = np.clip(-(grx * sun.sx - gry * sun.sy) * 4, -1, 1)  # >0 facing the sun
-    leaf_rgb = np.where((edge > 0)[..., None], leaf_rgb + (1 - leaf_rgb) * 0.5 * edge[..., None],
-                        leaf_rgb * (1 + 0.45 * edge[..., None]))
-    del rim, gry, grx, edge
+    leaf_rgb = leaf_light(img[..., 0:3], zw, water, leaf, lit, sun, p, mm_px)
 
     # ------------------------------------------------------------ paper
     # flat, no relief, only the shadows the leaves throw on it

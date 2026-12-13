@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Poster</title>
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.1/dist/maplibre-gl.css">
+<script src="https://unpkg.com/maplibre-gl@5.24.1/dist/maplibre-gl.js"></script>
+<script src="https://unpkg.com/pmtiles@4.5.0/dist/pmtiles.js"></script>
+<style>
+  html, body, #map { margin: 0; height: 100%; }
+  body { font: 13px/1.35 system-ui, sans-serif; color: #3b2f25; }
+  #panel { position: absolute; top: 10px; left: 10px; background: rgba(250, 247, 240, 0.92);
+           padding: 8px 10px; border-radius: 6px; box-shadow: 0 1px 4px rgba(0,0,0,.2); max-width: 22em; }
+  #panel h1 { font-size: 14px; margin: 0 0 4px; font-weight: 600; }
+  #panel label { display: block; }
+  #scale { color: #6b5e50; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .maplibregl-popup-content { font: 12px/1.35 system-ui, sans-serif; }
+  .maplibregl-popup-content td { padding: 0 6px 0 0; vertical-align: top; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="panel">
+  <h1 id="title"></h1>
+  <label><input type="checkbox" data-layers="labels" checked> noms</label>
+  <label><input type="checkbox" data-layers="leaves" checked> relief des vallons</label>
+  <label><input type="checkbox" data-layers="shadows" checked> ombres portées</label>
+  <label><input type="checkbox" data-layers="grid" checked> trame des fractures</label>
+  <div id="scale"></div>
+</div>
+<script>
+const protocol = new pmtiles.Protocol();
+maplibregl.addProtocol("pmtiles", protocol.tile);
+
+// a point symbol as an SDF image (tinted by icon-color): 32 px, drawn on a canvas
+function sdfImage(draw) {
+  const c = document.createElement("canvas");
+  c.width = c.height = 32;
+  const g = c.getContext("2d");
+  g.fillStyle = "#000";
+  draw(g);
+  return g.getImageData(0, 0, 32, 32);
+}
+
+fetch("style.json").then(r => r.json()).then(style => {
+  const md = style.metadata;
+  // pmtiles:// urls relative to the page
+  for (const s of Object.values(style.sources))
+    if (s.url && s.url.startsWith("pmtiles://")) s.url = "pmtiles://" + new URL(s.url.slice(10), location.href);
+  document.title = md["poster:title"];
+  document.getElementById("title").textContent = md["poster:title"];
+  const b = md["poster:bounds"], pad = 0.25 * Math.max(b[2] - b[0], b[3] - b[1]);
+  const map = new maplibregl.Map({
+    container: "map", style, bounds: [[b[0], b[1]], [b[2], b[3]]],
+    fitBoundsOptions: { padding: 20 }, maxZoom: 19, renderWorldCopies: false,
+    maxBounds: [[b[0] - pad, b[1] - pad], [b[2] + pad, b[3] + pad]],
+    attributionControl: false, dragRotate: false, hash: true, pitchWithRotate: false,
+  });
+  map.touchZoomRotate.disableRotation();
+  const errors = new Set();
+  map.on("error", e => {  // style or tile errors, shown in the panel (not only on the console)
+    const msg = String(e.error && e.error.message || e.error || e);
+    if (errors.has(msg)) return;
+    errors.add(msg);
+    console.error(e.error || e);
+    const d = document.createElement("div");
+    d.style.color = "#b00";
+    d.textContent = msg;
+    document.getElementById("panel").append(d);
+  });
+  map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
+  map.on("styleimagemissing", e => {
+    if (e.id === "triangle")
+      map.addImage("triangle", sdfImage(g => { g.beginPath(); g.moveTo(16, 3); g.lineTo(30, 28); g.lineTo(2, 28); g.fill(); }), { sdf: true });
+    if (e.id === "square")
+      map.addImage("square", sdfImage(g => g.fillRect(4, 4, 24, 24)), { sdf: true });
+  });
+
+  // print scale: CSS px per page mm, and the dpi this zoom would print at
+  const scale = () => {
+    const ppm = md["poster:px_per_mm_z0"] * 2 ** map.getZoom();
+    document.getElementById("scale").textContent =
+      `zoom ${map.getZoom().toFixed(1)} · 1 mm = ${ppm.toFixed(2)} px · ×${(ppm / (96 / 25.4)).toFixed(2)} taille réelle`;
+  };
+  map.on("render", scale);
+
+  for (const cb of document.querySelectorAll("#panel input[data-layers]"))
+    cb.addEventListener("change", () => {
+      for (const id of cb.dataset.layers.split(" "))
+        if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", cb.checked ? "visible" : "none");
+    });
+
+  // what is here: leaves, places, peaks, huts, roads
+  const pick = ["places", "peaks", "huts", "road-0", "road-1", "road-2", "road-3", "road-4", "rivers", "leaves-hit"];
+  map.on("click", e => {
+    const box = [[e.point.x - 4, e.point.y - 4], [e.point.x + 4, e.point.y + 4]];
+    const f = map.queryRenderedFeatures(box, { layers: pick.filter(id => map.getLayer(id)) })[0];
+    if (!f) return;
+    const rows = Object.entries(f.properties).filter(([k, v]) => v !== null && v !== "")
+      .map(([k, v]) => `<tr><td>${k}</td><td>${String(v).replace(/</g, "&lt;")}</td></tr>`).join("");
+    new maplibregl.Popup({ maxWidth: "320px" }).setLngLat(e.lngLat)
+      .setHTML(`<b>${f.sourceLayer}</b><table>${rows}</table>`).addTo(map);
+  });
+  for (const id of pick) {
+    map.on("mouseenter", id, () => map.getCanvas().style.cursor = "pointer");
+    map.on("mouseleave", id, () => map.getCanvas().style.cursor = "");
+  }
+});
+</script>
+</body>
+</html>
