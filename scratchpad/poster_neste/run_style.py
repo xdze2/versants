@@ -4,11 +4,12 @@
         [--ex=1.3] [--lift=120] [--vs=0.6] [--alt=35] [--az=315] [--soft=0.07] [--blur=0.02]
         [--amb=0.62] [--gain=0.48] [--schema=none|simplify|octi|bundle] [--flat=car|bands]
         [--tol-mm=1.2] [--radius-mm=1.5] [--max-turn=110] [--minor] [--offset-mm=0.9] [--reach-mm=3]
-        [--contour=50] [--outline-px=1.2] [--grid-mm=2] [--grid-px=1] [--close=1.5] [--margin=km]
+        [--contour=50] [--contour-mm=0.2] [--outline-mm=0.3] [--rim-mm=0.25] [--grid-mm=2] [--grid-line-mm=0.25] [--close=1.5] [--margin=km]
         [--km-per-mm=auto from page_mm] [--tag=name]
 
 Reads tree.pkl and fracture.pkl (run_fracture.py, no new solve). The window
-is in the deformed frame (km, Lambert-93-like). Writes <map>_style[_full][_schema][_tag].png.
+is in the deformed frame (km, Lambert-93-like). Symbols print at the page scale
+(page_mm of the map, or --km-per-mm) in a window study too. Writes <map>_style[_full][_schema][_tag].png.
 """
 
 import logging
@@ -42,7 +43,8 @@ p = StyleParams(
     ex=opt("ex", 1.3), lift=opt("lift", 120.0), vs=opt("vs", 0.6), alt=opt("alt", 35.0), az=opt("az", 315.0),
     soft_km=opt("soft", 0.07), blur_km=opt("blur", 0.02), amb=opt("amb", 0.62), gain=opt("gain", 0.48),
     flat=opt("flat", "car" if SCHEMA == "none" else "bands", str), contour_m=opt("contour", 50.0),
-    outline_px=opt("outline-px", 1.2), grid_mm=opt("grid-mm", 2.0), grid_px=opt("grid-px", 1.0),
+    contour_mm=opt("contour-mm", 0.2), outline_mm=opt("outline-mm", 0.3), rim_mm=opt("rim-mm", 0.25),
+    grid_mm=opt("grid-mm", 2.0), grid_line_mm=opt("grid-line-mm", 0.25),
     close_km=opt("close", 1.5), schema=SCHEMA, minor="--minor" in sys.argv, tol_mm=opt("tol-mm", 1.2),
     radius_mm=opt("radius-mm", 1.5), max_turn=opt("max-turn", 110.0), reach_mm=opt("reach-mm", 3.0),
     offset_mm=opt("offset-mm", 0.9), margin_km=opt("margin", 0.0 if FULL else 2.0),

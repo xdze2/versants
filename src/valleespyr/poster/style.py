@@ -10,6 +10,11 @@ river diagram (:mod:`.schematic`) on it; the cracks carry a fine grid.
 
 :func:`render_raster` computes the image of a window of the deformed frame;
 :func:`render` adds the vector overlays and writes a PNG.
+
+Sizes: ground effects (outline rounding, shadow softness, smoothing) are in
+km; ink (line widths, the crack grid) in print mm at ``km_per_mm``, the page
+scale, so a window study shows the symbols at the size the poster prints
+them, whatever ``px_km``.
 """
 
 from __future__ import annotations
@@ -31,6 +36,8 @@ from .layers import N_ROAD_CLASSES, Layers, rivers_km, road_class
 from .maplayers import CAR, _paint, fetch_worldcover, landcover, relief
 from .overlays import (
     RIVER,
+    RIVER_W,
+    STREAM_W,
     draw,
     draw_border,
     draw_huts_lakes,
@@ -40,6 +47,7 @@ from .overlays import (
     draw_place,
     draw_roads,
     draw_ties,
+    paper_figure,
 )
 from .sheet import Sheet, pts_km
 
@@ -64,10 +72,12 @@ class StyleParams:
     # junction land
     flat: str = "car"  # car (land cover + contours) | bands (elevation bands)
     contour_m: float = 50.0  # every 5th one bolder
-    outline_px: float = 1.2
+    contour_mm: float = 0.2  # line widths, print mm (index contours 1.5x)
+    outline_mm: float = 0.3
+    rim_mm: float = 0.25  # light / dark rim along the leaf edge
     # cracks
-    grid_mm: float = 2.0
-    grid_px: float = 1.0
+    grid_mm: float = 2.0  # grid step, print mm
+    grid_line_mm: float = 0.25
     close_km: float = 1.5  # cracks: gaps inside the closing of the land by this disk
     # road / river diagram on the junction land (see schematic.diagram)
     schema: str = "none"  # none | simplify | octi | bundle
@@ -199,6 +209,7 @@ class _Sun:
 def render_raster(sheet: Sheet, bbox, win: Window, p: StyleParams, km_per_mm: float) -> np.ndarray:
     """The styled image (H, W, 3) of window ``win`` (deformed km) at ``p.px_km``."""
     PX = p.px_km
+    mm_px = km_per_mm / PX  # output pixels per print mm
     is_leaf_tri = sheet.is_leaf_tri
     tex, tex_tr = source_texture(bbox, source_bounds(sheet, win), PX)
 
@@ -276,7 +287,7 @@ def render_raster(sheet: Sheet, bbox, win: Window, p: StyleParams, km_per_mm: fl
     leaf_rgb = np.where(water[..., None], albl * (0.8 + 0.2 * lit[..., None]), leaf_rgb)  # lakes: flat
     del albl, sunlit, lam, sky
     # a fine dark rim on the shadow side and a light one on the sun side: the sheet's edge
-    rim = ndimage.gaussian_filter(leaf.astype(float), 1.0)
+    rim = ndimage.gaussian_filter(leaf.astype(float), p.rim_mm * mm_px)
     gry, grx = np.gradient(rim)
     edge = np.clip(-(grx * sun.sx - gry * sun.sy) * 4, -1, 1)  # >0 facing the sun
     leaf_rgb = np.where((edge > 0)[..., None], leaf_rgb + (1 - leaf_rgb) * 0.5 * edge[..., None],
@@ -309,7 +320,7 @@ def render_raster(sheet: Sheet, bbox, win: Window, p: StyleParams, km_per_mm: fl
     dx_ = np.abs((cc_ / g + 0.5) % 1 - 0.5) * g / PX  # px to the nearest grid line
     dy_ = np.abs((rr_ / g + 0.5) % 1 - 0.5) * g / PX
     del cc_, rr_
-    ink = np.clip(p.grid_px / 2 + 0.5 - np.minimum(dx_, dy_), 0, 1)  # anti-aliased
+    ink = np.clip(p.grid_line_mm * mm_px / 2 + 0.5 - np.minimum(dx_, dy_), 0, 1)  # anti-aliased
     del dx_, dy_
     paper_rgb = np.where(crack[..., None], paper_rgb * (1 - ink[..., None]) + GRID_COL * ink[..., None], paper_rgb)
     logger.info("grid: %g mm = %.0f m on the ground (1 mm = %.0f m)", p.grid_mm, g * 1000, km_per_mm * 1000)
@@ -320,14 +331,14 @@ def render_raster(sheet: Sheet, bbox, win: Window, p: StyleParams, km_per_mm: fl
     # contours on the junction land: it stays flat (no light) but not blank
     if p.flat != "bands":
         _, (ir, ic) = ndimage.distance_transform_edt(~flat, return_indices=True)
-        zf = ndimage.gaussian_filter(zw[ir, ic], 2.0)  # heights carried past the edge: no pile-up there
-        for step, w_px, col, a in ((p.contour_m, 0.8, (0.60, 0.45, 0.30), 0.45),
-                                   (5 * p.contour_m, 1.2, (0.55, 0.38, 0.22), 0.70)):
+        zf = ndimage.gaussian_filter(zw[ir, ic], 0.05 / PX)  # heights carried past the edge: no pile-up there
+        for step, w_px, col, a in ((p.contour_m, p.contour_mm * mm_px, (0.60, 0.45, 0.30), 0.45),
+                                   (5 * p.contour_m, 1.5 * p.contour_mm * mm_px, (0.55, 0.38, 0.22), 0.70)):
             frac = zf / step
             ink = _line_ink(frac, np.round(frac), w_px) * a * (flat & ~water)
             rgb = rgb * (1 - ink[..., None]) + np.array(col) * ink[..., None]
     # thin black outline around the junction land
-    ink = _line_ink(ndimage.gaussian_filter(flat.astype(np.float64), 1.0), 0.5, p.outline_px)
+    ink = _line_ink(ndimage.gaussian_filter(flat.astype(np.float64), 1.0), 0.5, p.outline_mm * mm_px)
     return np.clip(rgb * (1 - ink[..., None]), 0, 1)
 
 
@@ -339,7 +350,7 @@ def draw_overlays(ax, sheet: Sheet, lay: Layers, p: StyleParams, km_per_mm: floa
     with ``full`` also the border, col springs, huts, lakes and leaf names."""
     part = sheet.part
     draw(ax, sheet.lines(sheet.geoms_km(lay.streams.geometry), keep=sheet.in_leaf),
-         colors="#3f7fc0", linewidths=0.4, alpha=0.85, zorder=2)
+         colors="#3f7fc0", linewidths=STREAM_W, alpha=0.85, zorder=2)
     draw_paths(ax, sheet, lay.path_sets(), track="#6b4420", easy="#c41a14")
     rcls = road_class(lay.roads)
     rivers = rivers_km(sheet.tree, part.h / 3)
@@ -369,7 +380,7 @@ def draw_overlays(ax, sheet: Sheet, lay: Layers, p: StyleParams, km_per_mm: floa
         logger.info("schema %s: %d road pieces -> %d edges, tol %.0f m", p.schema, len(segs), len(edges),
                     p.tol_mm * km_per_mm * 1000)
     draw_roads(ax, road_lines, joinstyle="round")
-    draw(ax, river_lines, colors=RIVER, linewidths=0.9, capstyle="round", joinstyle="round", zorder=3.5)
+    draw(ax, river_lines, colors=RIVER, linewidths=RIVER_W, capstyle="round", joinstyle="round", zorder=3.5)
 
     pl = lay.places
     pl_rest = pts_km(pl)
@@ -380,10 +391,10 @@ def draw_overlays(ax, sheet: Sheet, lay: Layers, p: StyleParams, km_per_mm: floa
             continue
         if p.schema != "none" and not on_leaf:  # a station: onto the nearest diagram road
             px, py = sch.snap_to_vertex(np.array([px, py]), edges, 3 * km_per_mm)
-            draw_place(ax, px, py, kind, name, 0.10, 0.06, station=True)
+            draw_place(ax, px, py, kind, name, 2.9, 1.8, station=True)
         else:
-            draw_place(ax, px, py, kind, name, 0.08, 0.05)
-    draw_peaks(ax, sheet, lay.peaks, dy=-0.06, fontsize=2.6)
+            draw_place(ax, px, py, kind, name)
+    draw_peaks(ax, sheet, lay.peaks)
     if full:
         draw_border(ax, sheet, lay.border)
         draw_ties(ax, sheet)
@@ -392,7 +403,7 @@ def draw_overlays(ax, sheet: Sheet, lay: Layers, p: StyleParams, km_per_mm: floa
 
 
 def render(sheet: Sheet, m: dict, view: Window | None, p: StyleParams, fname: Path,
-           km_per_mm: float | None = None, dpi: int = 200) -> None:
+           km_per_mm: float | None = None) -> None:
     """Render ``view`` (``None``: the whole map, with title and every overlay) to ``fname``."""
     full = view is None
     if full:
@@ -408,13 +419,12 @@ def render(sheet: Sheet, m: dict, view: Window | None, p: StyleParams, fname: Pa
     lay = Layers.load(m).clip((lon[0], lat[0], lon[1], lat[1]), m["bbox"])
 
     vshape = window_shape(view, p.px_km)
-    fig = plt.figure(figsize=(vshape[1] / dpi, vshape[0] / dpi), dpi=dpi)
-    ax = fig.add_axes([0, 0, 1, 1])
+    fig, ax, dpi = paper_figure(view, km_per_mm, vshape[1])
     ax.imshow(rgb, extent=(win[0], win[2], win[1], win[3]), interpolation="bilinear")
     del rgb
     draw_overlays(ax, sheet, lay, p, km_per_mm, full=full)
     if full:
-        ax.text(view[0] + 0.8, view[3] - 0.8, m["title"], fontsize=9, va="top", color="#3b2f25")
+        ax.text(view[0] + 0.8, view[3] - 0.8, m["title"], fontsize=18, va="top", color="#3b2f25")
     ax.set_xlim(view[0], view[2])
     ax.set_ylim(view[1], view[3])
     ax.axis("off")

@@ -45,6 +45,8 @@ from valleespyr.poster.maplayers import (  # noqa: E402
 from valleespyr.poster.maps import MAPS  # noqa: E402
 from valleespyr.poster.overlays import (  # noqa: E402
     RIVER,
+    RIVER_W,
+    STREAM_W,
     draw,
     draw_border,
     draw_huts_lakes,
@@ -54,9 +56,11 @@ from valleespyr.poster.overlays import (  # noqa: E402
     draw_place,
     draw_roads,
     draw_ties,
+    paper_figure,
 )
 from valleespyr.poster.sheet import Sheet, pts_km  # noqa: E402
 from valleespyr.poster.spread import _km  # noqa: E402
+from valleespyr.poster.style import page_scale  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
@@ -82,6 +86,7 @@ mesh = build_mesh(part)
 ties = find_ties(mesh, part)
 res = solve(mesh, part, gap_km=crack_gaps(mesh, part, GAP, RIVER_GAP), ties=ties, tie_k=TIE_K)
 sheet = Sheet(tree, part, mesh, res["x"], ties, res)
+KM_PER_MM = page_scale(sheet, M.get("page_mm", (841, 594)))  # print scale, for the symbol sizes
 L = np.array([np.hypot(*(res["x"][mesh.cracks[t["crack"], 1]] - res["x"][mesh.cracks[t["crack"], 0]])) for t in ties])
 print(f"col springs: {len(ties)}, length p50 {np.median(L):.2f} km, max {L.max():.2f} km")
 print(f"solve done in {time.time() - t0:.1f}s")
@@ -115,31 +120,29 @@ def render(x, fname, title):
     leafpx = (tid >= 0) & sheet.is_leaf_tri[np.maximum(tid, 0)]
     img = np.where(leafpx[..., None], img6[..., :3], img6[..., 3:])
     del img6
-    dpi = 200
-    fig = plt.figure(figsize=(shape[1] / dpi, shape[0] / dpi), dpi=dpi)
-    ax = fig.add_axes([0, 0, 1, 1])
     ext = (lo[0], lo[0] + shape[1] * PX, hi[1] - shape[0] * PX, hi[1])
+    fig, ax, dpi = paper_figure((ext[0], ext[2], ext[1], ext[3]), KM_PER_MM, shape[1])
     ax.imshow(img, extent=ext, interpolation="bilinear")
 
     # --- leaves: hiking map
     for reg, pts in leaf_outlines.items():
-        draw(ax, sheet.lines([pts], x, region=reg), colors="#6b5a48", linewidths=0.4, zorder=2)
-    draw(ax, sheet.lines(stream_lines, x, keep=sheet.in_leaf), colors="#4a90d9", linewidths=0.45, zorder=2)
+        draw(ax, sheet.lines([pts], x, region=reg), colors="#6b5a48", linewidths=0.8, zorder=2)
+    draw(ax, sheet.lines(stream_lines, x, keep=sheet.in_leaf), colors="#4a90d9", linewidths=STREAM_W, zorder=2)
     draw_paths(ax, sheet, lay.path_sets(), x)
     # --- junction land: car map (roads drawn everywhere they go, minor first)
     draw_roads(ax, {k: sheet.lines(v, x) for k, v in road_sets.items()})
-    draw(ax, sheet.lines(rivers, x), colors=RIVER, linewidths=0.9, zorder=3.5)
+    draw(ax, sheet.lines(rivers, x), colors=RIVER, linewidths=RIVER_W, zorder=3.5)
     draw_border(ax, sheet, lay.border, x)
     draw_ties(ax, sheet, x)
     # --- labels
     for (px_, py_), kind, name in zip(sheet.points(pts_km(lay.places), x), lay.places["kind"],
                                       lay.places["name"], strict=True):
         if np.isfinite(px_):
-            draw_place(ax, px_, py_, kind, name, 0.15, 0.1)
+            draw_place(ax, px_, py_, kind, name)
     draw_peaks(ax, sheet, lay.peaks, x)
     draw_huts_lakes(ax, sheet, lay.huts, lay.lakes, x)
     draw_leaf_names(ax, sheet, x)
-    ax.text(lo[0] + 0.8, hi[1] - 0.8, title, fontsize=9, va="top", color="#3b2f25")
+    ax.text(lo[0] + 0.8, hi[1] - 0.8, title, fontsize=18, va="top", color="#3b2f25")
     ax.set_xlim(ext[0], ext[1])
     ax.set_ylim(ext[2], ext[3])
     ax.axis("off")
