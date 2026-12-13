@@ -38,4 +38,19 @@ MAPS = {
         "cell_km": 0.15,
         "px_km": 0.035,  # coarser texture: the sheet is 4x the Neste
     },
+    # first step toward the whole French side: Tarbes to Andorra
+    "tarbes_andorre": {
+        "title": "De Tarbes à l'Andorre · Adour · Garonne · Salat · Ariège",
+        "bbox": (-0.05, 42.50, 2.10, 43.32),
+        "outlets": {  # on the OSM river lines, below the last tributary taken in
+            "Adour": (0.0835, 43.2460),  # Tarbes
+            "Garonne": (0.97418, 43.17353),  # Roquefort, 1.5 km below the Salat
+            "Ariège": (1.60508, 42.97340),  # Foix, below the Arget
+        },
+        "names": "mixed",
+        "out": _SCRATCH / "poster_tarbes_andorre",
+        "cell_km": 0.15,
+        "px_km": 0.05,  # probe: coarse texture
+        "page_mm": (1189, 841),
+    },
 }
