@@ -12,6 +12,7 @@ Maps are the entries of ``config/posters/maps.yaml``; outputs go to
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 import click
 
@@ -136,6 +137,18 @@ def serve_cmd(map_key, port):
     from .web import serve
 
     serve(_map(map_key)["out"] / "web", port)
+
+
+@poster.command("publish")
+@click.argument("map_keys", nargs=-1, required=True, metavar="MAP...")
+@click.option("--docs", type=click.Path(file_okay=False, path_type=Path), default=Path("docs"), show_default=True,
+              help="Site directory (GitHub Pages serves docs/).")
+def publish_cmd(map_keys, docs):
+    """Copy the maps' web/ into the site directory, with an index page linking them."""
+    from .web import publish
+
+    docs.mkdir(parents=True, exist_ok=True)
+    click.echo(publish([_map(k) for k in map_keys], docs))
 
 
 @poster.command("build")

@@ -281,6 +281,71 @@ def site(out: Path, meta: dict, *, raster: bool) -> Path:
     return out / "index.html"
 
 
+_INDEX = """<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cartes fracturées des Pyrénées</title>
+<style>
+  body {{ margin: 0; background: #f6f3ec; color: #3b2f25; font: 16px/1.5 system-ui, sans-serif; }}
+  main {{ max-width: 1100px; margin: 0 auto; padding: 32px 20px 48px; }}
+  h1 {{ font-weight: 600; margin: 0 0 8px; }}
+  p.lead {{ max-width: 46em; margin: 0 0 28px; color: #5b4a3a; }}
+  ul {{ list-style: none; padding: 0; margin: 0; display: grid; gap: 24px;
+        grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }}
+  a {{ color: inherit; text-decoration: none; display: block; background: #fff; border-radius: 6px;
+       box-shadow: 0 1px 4px rgba(60, 45, 30, .18); overflow: hidden; }}
+  a:hover {{ box-shadow: 0 2px 10px rgba(60, 45, 30, .3); }}
+  img {{ display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; background: #f6f3ec; }}
+  span {{ display: block; padding: 10px 14px 12px; font-weight: 600; }}
+</style>
+</head>
+<body>
+<main>
+<h1>Cartes fracturées des Pyrénées</h1>
+<p class="lead">Chaque carte montre un bassin versant d'un seul tenant, fendu le long de ses crêtes :
+les vallons sans route restent rigides et portent une carte de randonnée, les fonds de vallée
+s'étirent et portent une carte routière, et les cols franchis par une route ou un sentier sont
+tendus comme des ressorts à travers les fissures.</p>
+<ul>
+{items}
+</ul>
+</main>
+</body>
+</html>
+"""
+
+
+def publish(maps: list[dict], docs: Path, thumb_px: int = 900) -> Path:
+    """The web maps of ``maps`` as one static site: each ``web/`` copied to
+    ``docs``/<key>/, a thumbnail from its vectors preview, and an index page."""
+    from html import escape
+
+    from PIL import Image
+
+    Image.MAX_IMAGE_PIXELS = None
+    items = []
+    for m in maps:
+        src, dst = m["out"] / "web", docs / m["key"]
+        if not (src / "index.html").is_file():
+            raise FileNotFoundError(f"{src}: run `valleespyr poster web {m['key']}` first")
+        shutil.rmtree(dst, ignore_errors=True)
+        shutil.copytree(src, dst)
+        png = m["out"] / f"{m['key']}_vectors.png"
+        thumb = ""
+        if png.is_file():
+            im = Image.open(png).convert("RGB")
+            im.thumbnail((thumb_px, thumb_px))
+            im.save(dst / "thumb.jpg", quality=85)
+            thumb = f'<img src="{m["key"]}/thumb.jpg" alt="" loading="lazy">'
+        title = escape(m.get("title", m["key"]))
+        items.append(f'<li><a href="{m["key"]}/">{thumb}<span>{title}</span></a></li>')
+        logger.info("published %s -> %s", m["key"], dst)
+    (docs / "index.html").write_text(_INDEX.format(items="\n".join(items)), encoding="utf-8")
+    return docs / "index.html"
+
+
 class _RangeHandler(SimpleHTTPRequestHandler):
     """Static files with single-range ``Range: bytes=a-b`` requests answered (206)."""
 

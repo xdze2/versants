@@ -31,6 +31,7 @@ valleespyr poster relief <map>    the leaves' relief raster, by blocks     → l
 valleespyr poster web <map>       PMTiles, MapLibre style, viewer          → web/
 valleespyr poster build <map>     all of the above (--from / --to)
 valleespyr poster serve <map>     the web map on http://127.0.0.1:8642/
+valleespyr poster publish <map>…  web/ of each map into docs/<map>/ + index  → docs/ (GitHub Pages)
 valleespyr poster style <map>     raster style study (window or --full)    → <map>_style*.png
 ```
 
@@ -133,9 +134,13 @@ valleespyr poster style <map>     raster style study (window or --full)    → <
   view in the URL hash, map errors shown in the panel.
 - **Serve:** `valleespyr poster serve <map>` (port 8642). PMTiles needs HTTP Range requests:
   `python -m http.server` does not answer them; `web.serve` does.
+- **Publish:** `valleespyr poster publish neste tarbes_andorre` copies each `web/` to `docs/<map>/`,
+  makes a thumbnail from `<map>_vectors.png` and writes `docs/index.html`. GitHub Pages serves `docs/`
+  (it answers Range requests) at https://xdze2.github.io/versants/. Each republish adds the PMTiles
+  (12 MB Neste, 41 MB Tarbes → Andorra) to the git history.
 - **Testing in a browser:** headless `google-chrome --screenshot` fires before MapLibre's workers have
-  drawn the vector tiles. A stdlib CDP client that waits, prints the console and screenshots was used
-  (not committed).
+  drawn the vector tiles. `tools/cdp.py` waits, prints the console, can evaluate JS (`window.map`) and
+  screenshots. One at a time: its debug port is fixed.
 
 ## Measurements (machine: 15 GB RAM, only about 2–4 GB free)
 

@@ -4,6 +4,8 @@
 its catchment cracked open along the ridges. Built from open topographic,
 hydrographic and map data.
 
+**Web maps: <https://xdze2.github.io/versants/>**
+
 ## Vision
 
 The Pyrenees are not a flat map. They are a highly folded territory made of
@@ -103,6 +105,12 @@ Hand label patches live in `config/posters/patches/<map>.yaml`.
     maps further east use OSM names (`names: osm` or `mixed`).
   - Without `--bbox`, the extent comes from
     [config/study_area.yaml](config/study_area.yaml).
+
+To publish the web maps to the GitHub Pages site, run
+`uv run valleespyr poster publish neste tarbes_andorre` (or `make publish`).
+It copies each map's `web/` into `docs/<map>/` and writes an index page,
+`docs/index.html`. Then commit `docs/`. The maps weigh about 12 MB (Neste) and
+41 MB (Tarbes → Andorra), and each republish adds that to the git history.
 
 To check the web map headless (console errors, screenshot), run
 `python tools/cdp.py URL [seconds] [shot.png]`.

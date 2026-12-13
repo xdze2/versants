@@ -114,3 +114,24 @@ def ndimage_smooth(a):
     from scipy import ndimage
 
     return ndimage.gaussian_filter(a, 2.0)
+
+
+def test_publish_copies_maps_and_writes_index(tmp_path):
+    from PIL import Image
+
+    maps = []
+    for key, title in (("a", "La Neste"), ("b", "Tarbes & Andorre")):
+        out = tmp_path / "build" / key
+        (out / "web").mkdir(parents=True)
+        (out / "web" / "index.html").write_text("viewer")
+        (out / "web" / "vector.pmtiles").write_bytes(b"x")
+        Image.new("RGB", (2000, 1000), "white").save(out / f"{key}_vectors.png")
+        maps.append({"key": key, "title": title, "out": out})
+    docs = tmp_path / "docs"
+    (docs / "a").mkdir(parents=True)
+    (docs / "a" / "stale.txt").write_text("old")  # a republish replaces the map's folder
+    web.publish(maps, docs, thumb_px=300)
+    assert (docs / "a" / "vector.pmtiles").read_bytes() == b"x" and not (docs / "a" / "stale.txt").exists()
+    assert Image.open(docs / "b" / "thumb.jpg").size == (300, 150)
+    page = (docs / "index.html").read_text()
+    assert 'href="a/"' in page and 'href="b/"' in page and "Tarbes &amp; Andorre" in page
