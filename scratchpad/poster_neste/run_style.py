@@ -1,6 +1,6 @@
 """Style study on a window of the fractured map: flat paper land, 3D leaves.
 
-    uv run python scratchpad/poster_neste/run_style.py [map] [--win=x0,y0,x1,y1] [--px=km]
+    uv run python scratchpad/poster_neste/run_style.py [map] [--win=x0,y0,x1,y1 | --full] [--px=km]
         [--ex=1.3] [--lift=120] [--vs=0.6] [--alt=35] [--az=315] [--soft=0.07] [--blur=0.02]
         [--contour=50] [--outline-px=1.2] [--grid-mm=2] [--grid-px=1] [--km-per-mm=auto from page_mm] [--tag=name]
 
@@ -32,7 +32,7 @@ from scipy import ndimage  # noqa: E402
 from valleespyr.hydro.dem import fetch_dem_s3  # noqa: E402
 from valleespyr.poster.access import fetch_access, fetch_peaks  # noqa: E402
 from valleespyr.poster.fracture import map_lines, map_points, warp_raster  # noqa: E402
-from valleespyr.poster.leaves import fetch_roads  # noqa: E402
+from valleespyr.poster.leaves import fetch_roads, fetch_waterways  # noqa: E402
 from valleespyr.poster.maplayers import CAR, _paint, fetch_features, fetch_worldcover, landcover, relief  # noqa: E402
 from valleespyr.poster.spread import _km  # noqa: E402
 
@@ -57,15 +57,20 @@ VS = opt("vs", 0.6)  # vertical scale of the relief for cast shadows (1 = true)
 ALT = opt("alt", 35.0)  # sun altitude, degrees
 AZ = opt("az", 315.0)  # sun azimuth, degrees clockwise from north
 TAG = opt("tag", "", str)
-VIEW = WIN  # what is drawn; computed on a margin around it, so shadows of leaves outside fall in
-MARGIN = opt("margin", 2.0)
-WIN = (VIEW[0] - MARGIN, VIEW[1] - MARGIN, VIEW[2] + MARGIN, VIEW[3] + MARGIN)
+FULL = "--full" in sys.argv  # the whole map, at the map's own resolution
 
 with open(OUT / "tree.pkl", "rb") as f:
     tree = pickle.load(f)
 with open(OUT / "fracture.pkl", "rb") as f:
     st = pickle.load(f)
 part, mesh, x = st["part"], st["mesh"], st["res"]["x"]
+ties = st.get("ties", [])
+if FULL:
+    WIN = (*(x.min(0) - 1.0), *(x.max(0) + 1.0))
+    PX = opt("px", M.get("px_km", 0.025))
+VIEW = WIN  # what is drawn; computed on a margin around it, so shadows of leaves outside fall in
+MARGIN = opt("margin", 0.0 if FULL else 2.0)
+WIN = (VIEW[0] - MARGIN, VIEW[1] - MARGIN, VIEW[2] + MARGIN, VIEW[3] + MARGIN)
 is_leaf_reg = np.array([k != "corridor" for k in part.kinds])
 is_leaf_tri = is_leaf_reg[mesh.tri_region]
 
@@ -76,7 +81,7 @@ hit = ((Pd[..., 0].max(1) >= WIN[0]) & (Pd[..., 0].min(1) <= WIN[2])
        & (Pd[..., 1].max(1) >= WIN[1]) & (Pd[..., 1].min(1) <= WIN[3]))
 R = mesh.rest[mesh.tris[hit]].reshape(-1, 2)
 src_b = (R[:, 0].min() - 1, R[:, 1].min() - 1, R[:, 0].max() + 1, R[:, 1].max() + 1)
-SPX = min(PX, 0.015)
+SPX = PX
 z, _rel, tex_tr = relief(fetch_dem_s3(BBOX), src_b, px_km=SPX)
 lc = landcover(fetch_worldcover(BBOX), src_b, px_km=SPX, smooth_px=1.5)
 
@@ -194,9 +199,16 @@ if np.isnan(paper).all():
 elif np.isnan(paper).any():
     _, (pr, pc) = ndimage.distance_transform_edt(np.isnan(paper), return_indices=True)
     paper = paper[pr, pc]
+# away from the junction land (under leaves, cracks, outside the map) the
+# nearest fill leaves steps where two valleys' fills meet, and every step
+# casts a shadow: blend into a broad smoothing of it there
+broad = ndimage.gaussian_filter(paper, 3.0 / PX)
+w_ = np.clip(den / 0.5, 0, 1)
+paper = w_ * paper + (1 - w_) * broad
+del broad
 Hsh = VS * paper
 Hsh[leaf] = VS * paper[leaf] + LIFT + VS * np.maximum(zw[leaf] - paper[leaf], 0.0)
-reach = (Hsh.max() - Hsh.min()) / 1000 / t  # km: longest possible shadow
+reach = (Hsh - VS * paper).max() / 1000 / t  # km: longest possible shadow (tallest leaf over its paper)
 lit = soft_lit(horizon(Hsh, min(reach, 8.0)), 1.5)
 lit = ndimage.gaussian_filter(lit, opt("blur", 0.02) / PX)
 lit_in = lit
@@ -224,7 +236,14 @@ PAPER = np.array((0.965, 0.955, 0.93))
 paper_rgb = np.where(flat[..., None], img[..., 3:6], PAPER)
 # fracture zone (the cracks): a fine square grid, GRID_MM on the printed page,
 # fixed to the map frame (the ground the pieces drifted over)
-crack = ~leaf & ~flat
+# the cracks: gaps between pieces, inside the map's outline (closing of the
+# land by a disk, via two distance transforms), not the page around the map
+land = leaf | flat
+R_CLOSE = opt("close", 1.5) / PX
+pad = int(R_CLOSE) + 2  # the frame edge counts as outside
+hull = ndimage.distance_transform_edt(~np.pad(land, pad)) <= R_CLOSE
+hull = (ndimage.distance_transform_edt(hull) > R_CLOSE)[pad:-pad, pad:-pad]
+crack = hull & ~land
 GRID_MM = opt("grid-mm", 2.0)
 ext_km = x.max(0) - x.min(0) + 2.0  # whole deformed map, as run_fracture frames it
 page = M.get("page_mm", (841, 594))
@@ -310,8 +329,22 @@ import geopandas as gpd  # noqa: E402
 all_roads = in_bbox(fetch_roads(BBOX))
 access = fetch_access(BBOX)
 P = in_bbox(access["paths"])
-streams = in_bbox(gpd.read_parquet("data/raw/troncon_hydrographique_pyrenees.parquet").cx[
-    BBOX[0] : BBOX[2], BBOX[1] : BBOX[3]].to_crs(4326))
+if M["names"] in ("ign", "mixed"):  # every stream, local file (France, west of 0.676°E)
+    import pandas as pd
+
+    streams = in_bbox(gpd.read_parquet("data/raw/troncon_hydrographique_pyrenees.parquet").cx[
+        BBOX[0] : BBOX[2], BBOX[1] : BBOX[3]].to_crs(4326))
+    if M["names"] == "mixed":  # OSM streams where IGN has none
+        osm = in_bbox(fetch_waterways(BBOX)).to_crs(2154)
+        ign_tree = shapely.STRtree(streams.to_crs(2154).geometry.values)
+        pts_ = shapely.segmentize(osm.geometry.values, 100.0)
+        coords, idx_ = shapely.get_coordinates(pts_, return_index=True)
+        near = np.zeros(len(coords), bool)
+        near[np.unique(ign_tree.query(shapely.points(coords), predicate="dwithin", distance=150.0)[0])] = True
+        share = np.bincount(idx_, weights=near, minlength=len(osm)) / np.bincount(idx_, minlength=len(osm))
+        streams = pd.concat([streams[["geometry"]], osm[share < 0.5].to_crs(4326)[["geometry"]]], ignore_index=True)
+else:
+    streams = in_bbox(fetch_waterways(BBOX))
 feats = fetch_features(BBOX)
 peaks = in_bbox(fetch_peaks(BBOX))
 to93 = Transformer.from_crs(4326, 2154, always_xy=True)
@@ -372,10 +405,46 @@ for r_ in np.unique(reg[reg >= 0]):
         ele = peaks["ele"].iloc[i]
         ax.text(px_, py_ - 0.06, peaks["name"].iloc[i] + (f"\n{ele:.0f}" if np.isfinite(ele) else ""),
                 fontsize=2.6, ha="center", va="top", color="#3b2a1a", zorder=8, path_effects=HALO)
+if FULL:  # what the window study leaves out: border, col springs, huts, lakes, leaf names, title
+    border = map_lines(geoms_km(access["border"].geometry), part, mesh, x, snap_km=1.0)
+    draw(ax, border, colors=(0.55, 0.25, 0.70, 0.45), linewidths=4.0, capstyle="round", zorder=4.8)
+    draw(ax, border, colors="#6a2c8c", linewidths=0.5, linestyles=[(0, (4, 1.5, 1, 1.5))], zorder=4.9)
+    for t_ in ties:
+        a_, b_ = mesh.cracks[t_["crack"]]
+        seg = np.array([x[a_], x[b_]])
+        road = t_["pin"]["kind"] == "road"
+        colr = "#d7301f" if road else "#d0201a"
+        ax.plot(seg[:, 0], seg[:, 1], color=colr, lw=0.9, ls="-" if road else (0, (2, 1)), zorder=6)
+        ax.plot(seg[:, 0], seg[:, 1], "o", ms=1.3, color=colr, zorder=6)
+    for gdf, mk, col, italic in ((feats["huts"], "s", "#c62828", False), (feats["lakes"], None, "#1f5fa8", True)):
+        xy = pts_km(gdf)
+        sel = in_leaf(xy)
+        for (px_, py_), name in zip(map_points(xy[sel], part, mesh, x), gdf["name"].values[sel]):
+            if not np.isfinite(px_):
+                continue
+            if mk:
+                ax.plot(px_, py_, mk, ms=1.8, color=col, zorder=8)
+            if isinstance(name, str):
+                ax.text(px_, py_ + (0.12 if mk else 0), name, fontsize=2.4, color=col, ha="center",
+                        va="bottom" if mk else "center", style="italic" if italic else "normal", zorder=8,
+                        path_effects=HALO)
+    for i, k in enumerate(part.keys):
+        if not k.startswith("L"):
+            continue
+        lf = tree.leaves[int(k[1:])]
+        if not lf.name:
+            continue
+        rp = _km(lf.polygon).representative_point()
+        q_ = map_points(np.array([[rp.x, rp.y]]), part, mesh, x, region=i)[0]
+        if np.isfinite(q_[0]):
+            name = lf.name.replace("Ruisseau d", "R. d").replace("Ruisseau", "R.").replace("Neste d", "N. d")
+            ax.text(q_[0], q_[1], name.upper(), fontsize=3.0, ha="center", va="center", color="#3d2a14",
+                    alpha=0.8, style="italic", zorder=7, path_effects=HALO)
+    ax.text(VIEW[0] + 0.8, VIEW[3] - 0.8, M["title"], fontsize=9, va="top", color="#3b2f25")
 ax.set_xlim(VIEW[0], VIEW[2])
 ax.set_ylim(VIEW[1], VIEW[3])
 ax.axis("off")
-fname = OUT / f"{KEY}_style{'_' + TAG if TAG else ''}.png"
+fname = OUT / f"{KEY}_style{'_full' if FULL else ''}{'_' + TAG if TAG else ''}.png"
 fig.savefig(fname, dpi=dpi)
 plt.close(fig)
 print("wrote", fname, vshape)
