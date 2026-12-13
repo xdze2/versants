@@ -38,16 +38,18 @@ def road_class(roads: gpd.GeoDataFrame) -> np.ndarray:
 
 
 def load_streams(bbox, names: str) -> gpd.GeoDataFrame:
-    """Streams in ``bbox`` (WGS84). ``names``: ``ign`` every IGN tronçon (local
+    """Streams in ``bbox`` (WGS84), column ``src`` the source id (``w<id>``
+    an OSM way, ``ign:<cleabs>`` an IGN tronçon). ``names``: ``ign`` every IGN tronçon (local
     file, France west of 0.676°E), ``osm`` OSM waterways, ``mixed`` IGN plus
     the OSM streams that mostly run where IGN has none."""
     if names not in ("ign", "mixed"):
         try:
-            return fetch_waterways(bbox)
+            return fetch_waterways(bbox).rename(columns={"osm": "src"})
         except RuntimeError as exc:
             logger.warning("no streams: %s", exc)
             return gpd.GeoDataFrame(geometry=[], crs=4326)
     streams = gpd.read_parquet(IGN_STREAMS).cx[bbox[0] : bbox[2], bbox[1] : bbox[3]].to_crs(4326)
+    streams["src"] = "ign:" + streams["cleabs"]
     if names == "mixed":
         osm = fetch_waterways(bbox).to_crs(2154)
         ign_tree = shapely.STRtree(streams.to_crs(2154).geometry.values)
@@ -58,7 +60,8 @@ def load_streams(bbox, names: str) -> gpd.GeoDataFrame:
         share = np.bincount(idx, weights=near, minlength=len(osm)) / np.bincount(idx, minlength=len(osm))
         extra = osm[share < 0.5].to_crs(4326)
         logger.info("streams: %d IGN + %d OSM", len(streams), len(extra))
-        streams = pd.concat([streams[["geometry"]], extra[["geometry"]]], ignore_index=True)
+        extra = extra.rename(columns={"osm": "src"})
+        streams = pd.concat([streams[["src", "geometry"]], extra[["src", "geometry"]]], ignore_index=True)
     return streams
 
 

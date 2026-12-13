@@ -22,6 +22,7 @@ from scipy import ndimage
 from shapely.geometry import Point
 
 from .access import _overpass
+from .leaves import osm_id
 
 logger = logging.getLogger(__name__)
 
@@ -91,12 +92,12 @@ out tags center;"""
         g = Point(lon, lat)
         name = tags.get("name")
         if "place" in tags:
-            places.append({"name": name, "kind": tags["place"], "geometry": g})
+            places.append({"osm": osm_id(el), "name": name, "kind": tags["place"], "geometry": g})
         elif "tourism" in tags:
             ele = tags.get("ele")
-            huts.append({"name": name, "kind": tags["tourism"], "ele": ele, "geometry": g})
+            huts.append({"osm": osm_id(el), "name": name, "kind": tags["tourism"], "ele": ele, "geometry": g})
         elif tags.get("natural") == "water":
-            lakes.append({"name": name, "geometry": g})
+            lakes.append({"osm": osm_id(el), "name": name, "geometry": g})
     huts = _dedupe(huts, tol_deg=0.002)  # a hut mapped both as a node and as a building
     mk = lambda r: gpd.GeoDataFrame(r, geometry="geometry", crs=4326)  # noqa: E731
     out = {"places": mk(places), "huts": mk(huts), "lakes": mk(lakes)}

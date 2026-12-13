@@ -25,7 +25,7 @@ import numpy as np
 import shapely
 from shapely.geometry import LineString, Point
 
-from .leaves import LeafTree
+from .leaves import LeafTree, osm_id
 from .spread import _km
 
 logger = logging.getLogger(__name__)
@@ -88,19 +88,20 @@ out tags geom;"""
                 ele = float(str(ele).replace(",", ".").split()[0]) if ele else None
             except ValueError:
                 ele = None
-            cols.append({"name": tags.get("name"), "ele": ele, "geometry": Point(el["lon"], el["lat"])})
+            cols.append({"osm": osm_id(el), "name": tags.get("name"), "ele": ele,
+                         "geometry": Point(el["lon"], el["lat"])})
             continue
         pts = [(p["lon"], p["lat"]) for p in el.get("geometry", [])]
         if len(pts) < 2:
             continue
         if tags.get("boundary") == "administrative":
-            border.append({"geometry": LineString(pts)})
+            border.append({"osm": osm_id(el), "geometry": LineString(pts)})
             continue
         hw = tags.get("highway")
         sac = _SAC.get(tags.get("sac_scale", ""))
         if sac is None:  # ungraded: a track/footway is easy, a mountain path ~T2
             sac = 1 if hw in ("track", "footway", "bridleway") else 2
-        paths.append({"highway": hw, "sac": sac, "name": tags.get("name"), "geometry": LineString(pts)})
+        paths.append({"osm": osm_id(el), "highway": hw, "sac": sac, "name": tags.get("name"), "geometry": LineString(pts)})
     mk = lambda recs: gpd.GeoDataFrame(recs, geometry="geometry", crs=4326)  # noqa: E731
     out = {"paths": mk(paths), "cols": mk(cols), "border": mk(border)}
     logger.info("access: %d paths, %d cols, %d border ways", len(paths), len(cols), len(border))
@@ -228,7 +229,8 @@ def fetch_peaks(bbox: Bbox, cache_dir: Path = Path("data/raw/osm")) -> gpd.GeoDa
         except (ValueError, IndexError):
             continue
         if tags.get("name"):
-            recs.append({"name": tags["name"], "ele": ele, "geometry": Point(el["lon"], el["lat"])})
+            recs.append({"osm": osm_id(el), "name": tags["name"], "ele": ele,
+                         "geometry": Point(el["lon"], el["lat"])})
     return gpd.GeoDataFrame(recs, geometry="geometry", crs=4326)
 
 

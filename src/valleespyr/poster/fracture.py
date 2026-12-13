@@ -689,13 +689,14 @@ def cells_joined(part: Partition, mesh: Mesh, r1, c1, r2, c2) -> np.ndarray:
 def map_lines(lines: list[np.ndarray], part: Partition, mesh: Mesh, x: np.ndarray, *,
               region: int | None = None, snap_km: float = 0.0,
               keep: Callable[[np.ndarray], np.ndarray] | None = None,
-              max_jump_km: float | None = None) -> list[np.ndarray]:
+              max_jump_km: float | None = None, return_src: bool = False):
     """Map polylines (rest km, densified to well under a cell) through the
     mesh and split them where they cross a crack, however little it opened.
     ``keep(rest_xy) -> bool mask`` drops points (e.g. outside the leaves).
-    ``max_jump_km`` (default 4 cells) also splits at folds."""
+    ``max_jump_km`` (default 4 cells) also splits at folds. With
+    ``return_src`` also the index of the input line each piece comes from."""
     if not lines:
-        return []
+        return ([], np.zeros(0, int)) if return_src else []
     n = np.array([len(ln) for ln in lines])
     allp = np.vstack(lines)
     lid = np.repeat(np.arange(len(lines)), n)
@@ -711,7 +712,8 @@ def map_lines(lines: list[np.ndarray], part: Partition, mesh: Mesh, x: np.ndarra
     e = np.r_[False, edge, False].astype(np.int8)
     starts = np.nonzero(np.diff(e) == 1)[0]
     ends = np.nonzero(np.diff(e) == -1)[0]
-    return [q[a : b + 1] for a, b in zip(starts, ends, strict=True)]
+    pieces = [q[a : b + 1] for a, b in zip(starts, ends, strict=True)]
+    return (pieces, lid[starts]) if return_src else pieces
 
 
 def _bary(P: np.ndarray, q: np.ndarray) -> np.ndarray:

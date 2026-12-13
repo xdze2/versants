@@ -61,6 +61,11 @@ _D8 = {64: (-1, 0), 128: (-1, 1), 1: (0, 1), 2: (1, 1), 4: (1, 0), 8: (1, -1), 1
 # ------------------------------------------------------------------------ roads
 
 
+def osm_id(el: dict) -> str:
+    """Stable id of an Overpass element: ``n123``, ``w456``, ``r789``."""
+    return el["type"][0] + str(el["id"])
+
+
 def fetch_roads(bbox: Bbox, cache_dir: Path = Path("data/raw/osm")) -> gpd.GeoDataFrame:
     """Drivable OSM roads in ``bbox``, cached as raw Overpass JSON."""
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -95,8 +100,8 @@ def fetch_roads(bbox: Bbox, cache_dir: Path = Path("data/raw/osm")) -> gpd.GeoDa
         if len(pts) >= 2:
             tags = el.get("tags", {})
             recs.append(
-                {"highway": tags.get("highway"), "ref": tags.get("ref"), "name": tags.get("name"),
-                 "geometry": LineString(pts)}
+                {"osm": osm_id(el), "highway": tags.get("highway"), "ref": tags.get("ref"),
+                 "name": tags.get("name"), "geometry": LineString(pts)}
             )
     return gpd.GeoDataFrame(recs, geometry="geometry", crs="EPSG:4326")
 
@@ -497,7 +502,7 @@ def fetch_waterways(bbox: Bbox, cache_dir: Path = Path("data/raw/osm")) -> gpd.G
     w, s, e, n = (round(v, 4) for v in bbox)
     q = f'[out:json][timeout:180];way["waterway"~"^(river|stream)$"]["name"]({s},{w},{n},{e});out tags geom;'
     payload = _overpass(q, cache_dir / f"waterways_{w}_{s}_{e}_{n}.json")
-    recs = [{"name": el["tags"]["name"], "geometry": LineString([(p["lon"], p["lat"]) for p in el["geometry"]])}
+    recs = [{"osm": osm_id(el), "name": el["tags"]["name"], "geometry": LineString([(p["lon"], p["lat"]) for p in el["geometry"]])}
             for el in payload.get("elements", []) if len(el.get("geometry", [])) >= 2]
     return gpd.GeoDataFrame(recs, geometry="geometry", crs=4326)
 
