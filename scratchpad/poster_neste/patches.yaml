@@ -1,0 +1,8 @@
+# Hand patches of the Neste poster, keyed by the id of what is labelled
+# (see src/valleespyr/poster/labels.py).
+labels:
+  n555062337: {pos: SW}                                   # Saint-Lary-Soulan: no room by default
+  n10045030557: {hide: true}                              # Médas
+  n555094467: {dx: -2.5, dy: 0, ha: right, va: center}    # Bordères-Louron, west of its dot
+  n285414245: {text: "ARREAU", size: 11}
+  n1: {hide: true}                                        # stale on purpose: no such label

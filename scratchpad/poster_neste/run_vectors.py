@@ -3,7 +3,10 @@
     uv run python scratchpad/poster_neste/run_vectors.py [map] [--schema bundle] [--dpi 150]
 
 Writes ``<out>/poster.gpkg`` + ``poster.json`` and ``<out>/<map>_vectors.png``
-(drawn from the gpkg alone: flat fills where the raster has relief).
+(drawn from the gpkg alone: flat fills where the raster has relief). Labels
+are placed with the hand patches of ``<out>/patches.yaml`` (see
+:mod:`valleespyr.poster.labels`); ``<out>/labels_report.json`` lists the
+hidden ones and stale patches.
 """
 
 import argparse
@@ -23,7 +26,7 @@ from matplotlib.collections import LineCollection, PatchCollection  # noqa: E402
 from matplotlib.patches import PathPatch  # noqa: E402
 from matplotlib.path import Path as MPath  # noqa: E402
 
-from valleespyr.poster import vectors  # noqa: E402
+from valleespyr.poster import labels, vectors  # noqa: E402
 from valleespyr.poster.layers import Layers  # noqa: E402
 from valleespyr.poster.overlays import HALO, MM, ROAD_STYLE  # noqa: E402
 from valleespyr.poster.sheet import Sheet  # noqa: E402
@@ -47,6 +50,9 @@ p = StyleParams(schema=a.schema)
 kpm = page_scale(sheet, M.get("page_mm", (841, 594)))
 lay = Layers.load(M)
 L, fr = vectors.build(sheet, lay, M, p, kpm)
+patches = labels.load_patches(OUT / "patches.yaml")
+L["labels"], rep = labels.place(L["labels"], L, patches)
+(OUT / "labels_report.json").write_text(json.dumps(rep, indent=1))
 vectors.write(L, fr, OUT / "poster", {"map": a.map, "title": M["title"], "params": p.__dict__})
 print(f"build + write {time.time() - t0:.0f}s")
 
@@ -107,7 +113,7 @@ pl = G["places"]
 ax.scatter(pl.geometry.x, pl.geometry.y, s=6, c="#222", zorder=8, linewidths=0)
 pk = G["peaks"]
 ax.scatter(pk.geometry.x, pk.geometry.y, s=8, marker="^", c="#3b2a1a", zorder=8, linewidths=0)
-for r in G["labels"].itertuples():
+for r in G["labels"][G["labels"]["shown"]].itertuples():
     ax.annotate(r.text, (r.geometry.x, r.geometry.y), xytext=(r.dx_pt, r.dy_pt), textcoords="offset points",
                 fontsize=r.size_pt, ha=r.ha, va=r.va, color=r.color, fontweight=r.weight, fontstyle=r.style,
                 path_effects=HALO, zorder=9)

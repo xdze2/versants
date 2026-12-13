@@ -302,9 +302,9 @@ def build(sheet: Sheet, lay: Layers, m: dict, p: StyleParams, km_per_mm: float) 
     # --- points and labels
     labels = []
 
-    def label(id_, at, text, size, dx=0.0, dy=0.0, ha="left", va="baseline", color="#222", weight="normal",
-              style="normal", rank=5):
-        labels.append({"id": f"label:{id_}", "of": id_, "text": text, "size_pt": size, "dx_pt": dx, "dy_pt": dy,
+    def label(id_, kind, at, text, size, dx=0.0, dy=0.0, ha="left", va="baseline", color="#222",
+              weight="normal", style="normal", rank=5):
+        labels.append({"id": f"label:{id_}", "of": id_, "kind": kind, "text": text, "size_pt": size, "dx_pt": dx, "dy_pt": dy,
                        "ha": ha, "va": va, "color": color, "weight": weight, "style": style, "rank": rank,
                        "geometry": shapely.Point(at)})
 
@@ -324,7 +324,7 @@ def build(sheet: Sheet, lay: Layers, m: dict, p: StyleParams, km_per_mm: float) 
         at = fr.mm(q)
         rows.append({"id": o, "kind": kind_, "name": name, "station": station, "geometry": shapely.Point(at)})
         fs, fw, col, _ms = PLACE_STYLE[kind_]
-        label(o, at, name, fs, 2.9 if station else 2.3, 1.8 if station else 1.4, color=col, weight=fw,
+        label(o, "station" if station else "place", at, name, fs, 2.9 if station else 2.3, 1.8 if station else 1.4, color=col, weight=fw,
               rank=rank[kind_])
     L["places"] = _gdf(rows)
 
@@ -345,12 +345,12 @@ def build(sheet: Sheet, lay: Layers, m: dict, p: StyleParams, km_per_mm: float) 
             o = pk["osm"].iloc[i]
             rows.append({"id": o, "name": pk["name"].iloc[i], "ele": ele[i], "geometry": shapely.Point(at)})
             e_ = pk["ele"].iloc[i]
-            label(o, at, pk["name"].iloc[i] + (f"\n{e_:.0f}" if np.isfinite(e_) else ""), 5.2, 0, -1.8,
+            label(o, "peak", at, pk["name"].iloc[i] + (f"\n{e_:.0f}" if np.isfinite(e_) else ""), 5.2, 0, -1.8,
                   ha="center", va="top", color="#3b2a1a", rank=3)
     L["peaks"] = _gdf(rows)
 
-    for name_, gdf, col, italic, dy, rk in (("huts", lay.huts, "#c62828", False, 3.5, 5),
-                                           ("lakes", lay.lakes, "#1f5fa8", True, 0.0, 6)):
+    for name_, kind_, gdf, col, italic, dy, rk in (("huts", "hut", lay.huts, "#c62828", False, 3.5, 5),
+                                                  ("lakes", "lake", lay.lakes, "#1f5fa8", True, 0.0, 6)):
         xy = pts_km(gdf)
         sel = sheet.in_leaf(xy)
         rows = []
@@ -360,7 +360,7 @@ def build(sheet: Sheet, lay: Layers, m: dict, p: StyleParams, km_per_mm: float) 
             at = fr.mm(q)
             rows.append({"id": o, "name": nm, "geometry": shapely.Point(at)})
             if isinstance(nm, str):
-                label(o, at, nm, 4.8, 0, dy, ha="center", va="bottom" if dy else "center", color=col,
+                label(o, kind_, at, nm, 4.8, 0, dy, ha="center", va="bottom" if dy else "center", color=col,
                       style="italic" if italic else "normal", rank=rk)
         L[name_] = _gdf(rows)
 
@@ -373,7 +373,7 @@ def build(sheet: Sheet, lay: Layers, m: dict, p: StyleParams, km_per_mm: float) 
         rp = _km(lf.polygon).representative_point()
         q = sheet.points(np.array([[rp.x, rp.y]]), region=i)[0]
         if np.isfinite(q[0]):
-            label(f"leaf:{lf.lon:.4f},{lf.lat:.4f}", fr.mm(q), short(lf.name).upper(), 6.0, ha="center",
+            label(f"leaf:{lf.lon:.4f},{lf.lat:.4f}", "leaf", fr.mm(q), short(lf.name).upper(), 6.0, ha="center",
                   va="center", color="#3d2a14", style="italic", rank=7)
     L["labels"] = _gdf(labels)
     for k, g in L.items():
