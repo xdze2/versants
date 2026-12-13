@@ -170,7 +170,7 @@ def _pt(v_pt, cap: float | None = None):
 def style(meta: dict, *, raster: bool, minzoom: int = 8, maxzoom: int = 14,
           raster_zooms: tuple[int, int] = (8, 14)) -> dict:
     """The MapLibre style of the poster (see the module docstring); ``meta`` is ``poster.json``."""
-    from .overlays import PLACE_STYLE, RIVER, RIVER_W, ROAD_STYLE, STREAM_W
+    from .overlays import PATH_STYLE, PLACE_STYLE, RIVER, RIVER_W, ROAD_STYLE, STREAM_W
     from .style import GRID_COL, PAPER
 
     fr, prm = meta["frame"], meta["params"]
@@ -208,9 +208,8 @@ def style(meta: dict, *, raster: bool, minzoom: int = 8, maxzoom: int = 14,
     L += [
         layer("leaves-hit", "fill", "leaves", {"fill-opacity": 0}),
         line("streams", "streams", "#3f7fc0", STREAM_W, opacity=0.85),
-        line("paths-track", "paths", "#6b4420", 0.9, ["==", ["get", "kind"], "track"], cap="butt"),
-        line("paths-easy", "paths", "#c41a14", 1.2, ["==", ["get", "kind"], "easy"], dash=(3.0, 1.6), cap="butt"),
-        line("paths-hard", "paths", "#111111", 1.1, ["==", ["get", "kind"], "hard"], dash=(0.8, 1.3), cap="butt"),
+        *(line(f"paths-{k}", "paths", col, PATH_STYLE[k][0], ["==", ["get", "kind"], k], dash=PATH_STYLE[k][1],
+               cap="butt") for k, col in (("track", "#6b4420"), ("easy", "#c41a14"), ("hard", "#111111"))),
         line("rivers", "rivers", RIVER, RIVER_W),
     ]
     for k in reversed(range(len(ROAD_STYLE))):  # minor roads under major ones

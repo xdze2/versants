@@ -27,8 +27,11 @@ ROAD_STYLE = [("#7a1414", 4.8, "#d7301f", 3.4), ("#8a2a14", 4.0, "#ef5a32", 2.7)
               ("#a0a0a0", 1.8, "#ffffff", 1.0)]
 PLACE_STYLE = {"town": (12.0, "bold", "#222", 4.8), "village": (8.0, "normal", "#333", 3.2),
                "hamlet": (5.2, "normal", "#555", 1.8)}  # font size, weight, colour, marker size
-RIVER, RIVER_W = "#3d7fc4", 1.8
-STREAM_W = 0.85
+RIVER, RIVER_W = "#3d7fc4", 1.3
+STREAM_W = 0.6
+# footpaths: width in pt and dash pattern in line widths (matplotlib and MapLibre
+# both scale dashes by the width): about 3.6 / 1.9 pt dashes, 0.9 / 1.4 pt dots
+PATH_STYLE = {"track": (0.6, None), "easy": (0.8, (4.5, 2.4)), "hard": (0.75, (1.2, 1.9))}
 MM = 72 / 25.4  # pt per mm
 
 
@@ -71,10 +74,10 @@ def draw_paths(ax, sheet: Sheet, path_sets: dict, x=None, track="#8b5a2b", easy=
     def leaf_l(geoms):
         return sheet.lines(sheet.geoms_km(geoms), x, keep=sheet.in_leaf)
 
-    draw(ax, leaf_l(path_sets["track"]), colors=track, linewidths=0.9, zorder=3)
-    draw(ax, leaf_l(path_sets["easy"]), colors=easy, linewidths=1.2, linestyles=[(0, (3.0, 1.6))], zorder=3)
-    draw(ax, leaf_l(path_sets["hard"]), colors="#111111", linewidths=1.1, linestyles=[(0, (0.8, 1.3))],
-         zorder=3)
+    for kind, col in (("track", track), ("easy", easy), ("hard", "#111111")):
+        w, dash = PATH_STYLE[kind]
+        draw(ax, leaf_l(path_sets[kind]), colors=col, linewidths=w, zorder=3,
+             **({"linestyles": [(0, dash)]} if dash else {}))
 
 
 def draw_border(ax, sheet: Sheet, border, x=None):
