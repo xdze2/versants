@@ -64,7 +64,7 @@ class StyleParams:
     lift: float = 120.0  # m: leaves stand this high above the paper
     vs: float = 0.6  # vertical scale of the relief for cast shadows (1 = true)
     alt: float = 35.0  # sun altitude, degrees
-    az: float = 315.0  # sun azimuth, degrees clockwise from north
+    az: float = 247.5  # sun azimuth (west-south-west), degrees clockwise from north
     soft_km: float = 0.07  # rounding of the leaf and land outlines off the mesh cells
     blur_km: float = 0.02  # softening of the cast shadows
     amb: float = 0.62  # light in shadow
@@ -79,6 +79,8 @@ class StyleParams:
     grid_mm: float = 2.0  # grid step, print mm
     grid_line_mm: float = 0.25
     close_km: float = 1.5  # cracks: gaps inside the closing of the land by this disk
+    branch_share: float = 0.05  # junction land hued per main branch (see branches); 0: one flat fill
+    flat_snap: int = 1  # junction land outline on the crack grid: 1 its nodes, 2 half-grid; 0 smoothed
     # road / river diagram on the junction land (see schematic.diagram)
     schema: str = "none"  # none | simplify | octi | bundle
     minor: bool = False  # keep the minor streets in the diagram

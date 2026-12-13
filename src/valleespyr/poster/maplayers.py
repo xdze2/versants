@@ -135,6 +135,7 @@ def relief(dem_path: Path, bounds_km, px_km: float = 0.025, shade: bool = True):
     from rasterio.warp import Resampling, reproject
 
     from ..render.hillshade import compose_relief, hillshade, slope, sun_vector
+    from .style import StyleParams  # style imports this module
 
     shape, tr_m, tr_km = _grid(bounds_km, px_km)
     z = np.full(shape, np.nan, np.float32)
@@ -144,7 +145,7 @@ def relief(dem_path: Path, bounds_km, px_km: float = 0.025, shade: bool = True):
     rel = None
     if shade:  # raking light + zenithal light, no shadow passes
         d = px_km * 1000
-        hs = hillshade(z, d, d, sun_vector(315, 40), shade_gain=1.2)
+        hs = hillshade(z, d, d, sun_vector(StyleParams.az, 40), shade_gain=1.2)
         sl = slope(z, d, d, shade_gain=1.2)
         rel = np.nan_to_num(compose_relief(hs, sl, zenith_weight=0.45), nan=1.0).astype(np.float32)
         del hs, sl

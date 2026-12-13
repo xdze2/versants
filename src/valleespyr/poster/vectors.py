@@ -102,6 +102,36 @@ def smooth(geom, tol: float, it: int = 3):
     return shapely.union_all(out) if out else shapely.Polygon()
 
 
+def snap_grid(geom, step: float, offset=(0.0, 0.0)):
+    """Outline on the lattice ``offset + step·k``: every edge along a grid line or
+    a 45° diagonal between adjacent nodes. Rings are densified first so that
+    consecutive vertices land on the same or neighbouring nodes; parts narrower
+    than about a step collapse."""
+    if geom.is_empty:
+        return geom
+    off = np.asarray(offset, float)
+    g = shapely.transform(shapely.segmentize(geom, step / 2), lambda xy: xy - off)
+    g = shapely.make_valid(shapely.set_precision(g, step))
+    g = shapely.transform(g, lambda xy: xy + off)
+    parts = [q for q in getattr(g, "geoms", [g]) if q.geom_type in ("Polygon", "MultiPolygon")]
+    return shapely.simplify(shapely.union_all(parts), 0) if parts else shapely.Polygon()
+
+
+def _partition(flat, polys: dict[int, object]) -> dict[int, object]:
+    """``flat`` split among the regions ``polys``: each its own part of it, the
+    rest (outside every region) to the nearest one."""
+    keys = list(polys)
+    geoms = [polys[k] for k in keys]
+    out = {k: [shapely.intersection(flat, g)] for k, g in zip(keys, geoms, strict=True)}
+    rest = shapely.difference(flat, shapely.union_all(geoms))
+    pieces = [q for q in getattr(rest, "geoms", [rest]) if not q.is_empty]
+    if pieces:
+        near = shapely.STRtree(geoms).nearest(pieces)
+        for q, i in zip(pieces, near, strict=True):
+            out[keys[int(i)]].append(q)
+    return {k: shapely.union_all(v) for k, v in out.items()}
+
+
 def _areas(segs_mm: np.ndarray, group: np.ndarray) -> dict[int, object]:
     """Group -> polygon built from its boundary segments."""
     order = np.argsort(group, kind="stable")
@@ -173,6 +203,39 @@ def _lines(pieces, src, ids, fr: Frame, **cols) -> list[dict]:
     return rows
 
 
+def _flat_hues(rows: list[dict], flat, tree, p: StyleParams) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
+    """The junction land per corridor, and its outline. With ``p.branch_share``,
+    each corridor takes the hue of its branch of the tree (:mod:`.branches`):
+    columns ``branch``, ``level``, ``river``, ``name``, ``fill``; the outline is
+    cut per branch, in the same hue darker (column ``color``)."""
+    edge = shapely.boundary(flat)
+    if p.branch_share <= 0 or not rows:
+        return _gdf(rows), _gdf([{"id": "flat_edge", "geometry": edge}])
+    from .branches import PALETTE, branches, colour, hexrgb
+
+    of, groups = branches(tree, p.branch_share)
+    for r in rows:
+        child, parent = r["key"][2:].split(">", 1)
+        b = groups[of[(child, parent)]]
+        r.update(branch=b.id, level=b.level, river=b.river, name=b.name)
+    per = {}
+    for r in rows:
+        per.setdefault(r["branch"], []).append(r["geometry"])
+    per = {g: shapely.union_all(v) for g, v in per.items()}
+    hue = colour(per, {g: q.area for g, q in per.items()}, near=3.0)
+    for r in rows:
+        r["fill"] = hexrgb(PALETTE[hue[r["branch"]]])
+    eps = 1e-3
+    erows = []
+    for g in sorted(per, key=lambda g: -per[g].area):  # larger branches own their shared edge
+        e = shapely.intersection(edge, shapely.buffer(per[g], eps))
+        edge = shapely.difference(edge, e)
+        if not e.is_empty:
+            erows.append({"id": f"flat_edge:{g}", "branch": g, "color": hexrgb(PALETTE[hue[g]], 0.55), "geometry": e})
+    logger.info("junction land: %d branch groups (%d trunks)", len(per), sum(groups[g].level == 0 for g in per))
+    return _gdf(rows), _gdf(erows)
+
+
 def build(sheet: Sheet, lay: Layers, m: dict, p: StyleParams, km_per_mm: float) -> tuple[dict, Frame]:
     """Every layer of the poster in page mm (see the module docstring)."""
     fr = Frame.of(sheet, km_per_mm)
@@ -208,16 +271,24 @@ def build(sheet: Sheet, lay: Layers, m: dict, p: StyleParams, km_per_mm: float) 
                      "geometry": smooth(poly, tol)})
     L["leaves"] = _gdf(rows)
     leaves_u = shapely.union_all(L["leaves"].geometry.values)
-    flat = shapely.difference(land, leaves_u)
+    corr = {r: poly for r, poly in reg_poly.items() if not is_leaf_reg[r]}
+    if p.flat_snap > 0:  # the junction land on the crack grid, against the smoothed leaves
+        step = p.grid_mm / p.flat_snap
+        off = (np.mod(-fr.x0 / km_per_mm, p.grid_mm), np.mod(-fr.y0 / km_per_mm, p.grid_mm))
+        raw = shapely.union_all(list(corr.values()), grid_size=1e-6)
+        # a step into the leaves first (never across a crack), so the snapped outline
+        # does not pull back off their edge
+        into = shapely.union_all([leaves_u, *(q for r, q in reg_poly.items() if is_leaf_reg[r])], grid_size=1e-6)
+        raw = shapely.union(raw, shapely.intersection(shapely.buffer(raw, step), into))
+        flat = shapely.difference(snap_grid(raw, step, off), leaves_u)
+        land = shapely.union(flat, leaves_u)
+    else:
+        flat = shapely.difference(land, leaves_u)
     rows = []
-    for r, poly in reg_poly.items():
-        if is_leaf_reg[r]:
-            continue
-        g = shapely.intersection(flat, shapely.buffer(poly, tol))  # the smoothed land, cut per corridor
+    for r, g in _partition(flat, corr).items():
         if not g.is_empty:
             rows.append({"id": f"corr:{part.keys[r]}", "key": part.keys[r], "geometry": g})
-    L["flat"] = _gdf(rows)
-    L["flat_edge"] = _gdf([{"id": "flat_edge", "geometry": shapely.boundary(flat)}])
+    L["flat"], L["flat_edge"] = _flat_hues(rows, flat, tree, p)
 
     close = p.close_km / km_per_mm
     # the closing needs only a coarse land: on the smoothed one GEOS takes GBs

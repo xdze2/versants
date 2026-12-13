@@ -5,6 +5,8 @@ junction land drawn as flat paper with roads or a road diagram on it. The aim is
 the whole French side (Hendaye → Collioure) without huge memory, and outputs both a zoomable web map and a
 print poster, with hand tuning through patches.
 
+For the current state of the work and the next tasks, see [handoff.md](handoff.md).
+
 ## History
 
 | Commit | What |
@@ -66,8 +68,20 @@ valleespyr poster style <map>     raster style study (window or --full)    → <
   - Rivers `river:<child>><parent>`; diagram edges `diagram:<i>`. Diagram ids are not stable.
 - **Region outlines:** built from the mesh's boundary edges, noded first, because folded triangles make
   them cross themselves. When a region's area is off by more than 2%, its outline falls back to the union
-  of its triangles. Outlines are smoothed by simplify + Chaikin.
-- **Land:** the union of the region polygons. Cracks = closing of the land minus the land; the closing is
+  of its triangles. Leaf outlines are smoothed by simplify + Chaikin.
+- **Junction land (`flat`):** no smoothing: the corridors' raw outlines, grown a step into the leaf regions
+  (never across a crack), snapped to the crack grid (`vectors.snap_grid`: grid nodes and 45° diagonals,
+  step `grid_mm / flat_snap`), minus the smoothed leaves. `flat_snap=0` brings back the smoothed outline.
+  On Tarbes → Andorra it keeps 91 % of the smoothed area, no corridor vanishes, and 1.15 % of the road
+  length falls off the land (0.6 % with `flat_snap=2`, 0.34 % smoothed). Cut per corridor by
+  `_partition`: each its own part, slivers to the nearest.
+- **Branch hues (`branches.py`, `StyleParams.branch_share`):** each river's trunk (up the child draining
+  the most) and each side branch off it draining ≥ 5 % of the river get a pale hue; neighbours differ.
+  `flat` gets `branch`, `level`, `river`, `name`, `fill`; `flat_edge` is split per branch with a darker
+  `color`. `branch_share=0` gives one flat fill.
+- **Sun:** `StyleParams.az = 247.5` (west-south-west), for the vector shadows, the relief raster and the
+  fracture preview's hillshade.
+- **Land:** the junction land plus the leaves. Cracks = closing of the land minus the land; the closing is
   computed on a simplified land, because on the smoothed one GEOS needs 3 GB.
 - **Shadows:** each leaf's rim is swept away from the sun. The length at each rim vertex is
   `(lift + vs·(z − z_outlet)) / tan(alt)`, capped at 8 km. Leaf-on-leaf shadows are not modelled.
@@ -142,8 +156,8 @@ ray-march and savefig. The solve is not the problem.
 
 ## Known issues
 
-- **Web:** the junction land is a flat fill: the raster style's car-map tints and contours on it are not
-  in the web map or the gpkg. The viewer needs the CDNs (MapLibre, pmtiles, glyphs) and the fonts differ
+- **Web:** the junction land is a fill per branch hue: the raster style's car-map tints and contours on
+  it are not in the web map or the gpkg. The viewer needs the CDNs (MapLibre, pmtiles, glyphs) and the fonts differ
   from matplotlib's (Noto vs DejaVu), so label widths differ slightly from the placement's boxes.
 - **Leaf relief:** leaf-on-leaf shadows longer than the halo are cut. The vector `shadows` are drawn
   under the leaves, so a leaf's drop shadow onto a neighbouring leaf is not shown (as before).

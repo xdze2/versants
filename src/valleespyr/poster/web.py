@@ -89,11 +89,16 @@ def vector_tiles(gpkg: Path, frame: dict, out: Path, *, minzoom: int = 8, maxzoo
                                                   g.geometry.y + (g["dy_pt"] - desc) / MM))
                 g["anchor"] = [_anchor(h, v) for h, v in zip(g["ha"], g["va"], strict=True)]
                 g["font"] = [_font(w, s) for w, s in zip(g["weight"], g["style"], strict=True)]
-            # one part per feature: MapLibre cannot draw a feature of over 65535 vertices in one
-            # tile (the crack grid and the land outline are one feature each in the gpkg)
-            g = g.explode(index_parts=False)
             g = g.set_geometry(shapely.transform(g.geometry.values, lambda c: c * M_PER_MM)).set_crs(3857,
                                                                                                     allow_override=True)
+            # valid, on a 0.1 m lattice (1 µm of paper): with full-precision coordinates GDAL's tile
+            # clip turned one crack on Tarbes → Andorra into a strip the height of its z9 tile
+            g = g.set_geometry(shapely.set_precision(shapely.make_valid(g.geometry.values), 0.1))
+            # one part per feature: MapLibre cannot draw a feature of over 65535 vertices in one
+            # tile (the crack grid and the land outline are one feature each in the gpkg)
+            g = g[~g.geometry.is_empty].explode(index_parts=False)
+            if g.geom_type.str.contains("Polygon").any():  # collapsed parts out of make_valid
+                g = g[g.geom_type.str.contains("Polygon")]
             g.to_file(tmp, layer=name, driver="GPKG")
         page = shapely.box(0, 0, frame["width_mm"] * M_PER_MM, frame["height_mm"] * M_PER_MM)
         gpd.GeoDataFrame({"id": ["page"]}, geometry=[page], crs=3857).to_file(tmp, layer="page", driver="GPKG")
@@ -191,9 +196,9 @@ def style(meta: dict, *, raster: bool, minzoom: int = 8, maxzoom: int = 14,
         layer("page", "fill", "page", {"fill-color": _hex(PAPER)}),
         layer("cracks", "fill", "cracks", {"fill-color": _hex((0.94, 0.93, 0.90))}),
         layer("grid", "line", "grid", {"line-color": _hex(GRID_COL), "line-width": _mm(prm["grid_line_mm"])}),
-        layer("flat", "fill", "flat", {"fill-color": _hex((0.93, 0.945, 0.87))}),
+        layer("flat", "fill", "flat", {"fill-color": ["coalesce", ["get", "fill"], _hex((0.93, 0.945, 0.87))]}),
         layer("shadows", "fill", "shadows", {"fill-color": _hex((0.30, 0.32, 0.45)), "fill-opacity": 0.28}),
-        layer("flat_edge", "line", "flat_edge", {"line-color": "#111", "line-width": _mm(prm["outline_mm"])}),
+        layer("flat_edge", "line", "flat_edge", {"line-color": ["coalesce", ["get", "color"], "#111"], "line-width": _mm(prm["outline_mm"])}),
     ]
     if raster:
         L.append({"id": "leaves", "type": "raster", "source": "leaves",

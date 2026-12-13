@@ -57,6 +57,7 @@ fetch("style.json").then(r => r.json()).then(style => {
     maxBounds: [[b[0] - pad, b[1] - pad], [b[2] + pad, b[3] + pad]],
     attributionControl: false, dragRotate: false, hash: true, pitchWithRotate: false,
   });
+  window.map = map;  // for debugging from the console (tools/cdp.py)
   map.touchZoomRotate.disableRotation();
   const errors = new Set();
   map.on("error", e => {  // style or tile errors, shown in the panel (not only on the console)
