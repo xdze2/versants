@@ -145,3 +145,18 @@ def test_publish_copies_maps_and_writes_index(tmp_path):
     assert Image.open(docs / "b" / "thumb.jpg").size == (300, 150)
     page = (docs / "index.html").read_text()
     assert 'href="a/"' in page and 'href="b/"' in page and "Tarbes &amp; Andorre" in page
+
+
+def test_publish_link_serves_the_build(tmp_path):
+    out = tmp_path / "build" / "a"
+    (out / "web").mkdir(parents=True)
+    (out / "web" / "index.html").write_text("viewer")
+    site = tmp_path / "site"
+    site.mkdir()
+    m = {"key": "a", "title": "A", "out": out}
+    web.publish([m], site, link=True)
+    assert (site / "a").is_symlink() and (site / "a" / "index.html").read_text() == "viewer"
+    (out / "web" / "index.html").write_text("rebuilt")  # a rebuild shows without republishing
+    assert (site / "a" / "index.html").read_text() == "rebuilt"
+    web.publish([m], site, link=True)  # again: the link is replaced, the build left alone
+    assert (out / "web" / "index.html").is_file()

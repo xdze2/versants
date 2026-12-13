@@ -3,7 +3,7 @@
     valleespyr poster list
     valleespyr poster build tarbes_andorre            # every stage, in order
     valleespyr poster vectors neste --set az=315    # one stage, style params overridden
-    valleespyr poster serve neste                     # the web map, http://127.0.0.1:8642/
+    valleespyr poster serve                           # every built web map, http://127.0.0.1:8642/
 
 Maps are the entries of ``config/posters/maps.yaml``; outputs go to
 ``build/posters/<map>/``. Run from the repository root.
@@ -130,13 +130,23 @@ def web_cmd(map_key, minzoom, no_raster):
 
 
 @poster.command("serve")
-@MAP
+@click.argument("map_keys", nargs=-1, metavar="[MAP]...")
 @click.option("--port", default=8642, show_default=True)
-def serve_cmd(map_key, port):
-    """Serve the map's web/ directory (PMTiles needs HTTP Range requests)."""
-    from .web import serve
+def serve_cmd(map_keys, port):
+    """Serve the built web maps as the published site (an index, one page per map), from build/site/.
 
-    serve(_map(map_key)["out"] / "web", port)
+    Every map with a web/ build by default. PMTiles needs HTTP Range requests, which this server answers."""
+    from .maps import BUILD, load_maps
+    from .web import publish, serve
+
+    maps = load_maps()
+    keys = map_keys or [k for k, m in maps.items() if (m["out"] / "web" / "index.html").is_file()]
+    if not keys:
+        raise click.UsageError("no web map built yet: run `valleespyr poster web <map>`")
+    site = BUILD.parent / "site"
+    site.mkdir(parents=True, exist_ok=True)
+    publish([_map(k) for k in keys], site, link=True)
+    serve(site, port)
 
 
 @poster.command("publish")

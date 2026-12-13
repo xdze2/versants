@@ -30,7 +30,7 @@ valleespyr poster vectors <map>   vector dataset + label placement         → p
 valleespyr poster relief <map>    the leaves' relief raster, by blocks     → leaves.tif (COG)
 valleespyr poster web <map>       PMTiles, MapLibre style, viewer          → web/
 valleespyr poster build <map>     all of the above (--from / --to)
-valleespyr poster serve <map>     the web map on http://127.0.0.1:8642/
+valleespyr poster serve [<map>…]  the built web maps as the site, http://127.0.0.1:8642/
 valleespyr poster publish <map>…  web/ of each map into docs/<map>/ + index  → docs/ (GitHub Pages)
 valleespyr poster style <map>     raster style study (window or --full)    → <map>_style*.png
 ```
@@ -159,7 +159,9 @@ valleespyr poster style <map>     raster style study (window or --full)    → <
   protomaps glyph CDN; MapLibre 5.24.1 and pmtiles 4.5.0 from unpkg.
 - **Viewer:** `index.html` (copied from `viewer.html`): layer toggles, print-scale readout, click popups,
   view in the URL hash, map errors shown in the panel.
-- **Serve:** `valleespyr poster serve <map>` (port 8642). PMTiles needs HTTP Range requests:
+- **Serve:** `valleespyr poster serve` (port 8642) serves the same site as `publish` (index and one page per
+  map, every map with a `web/` by default) from `build/site/`, whose map folders are symlinks to each
+  `web/`. PMTiles needs HTTP Range requests:
   `python -m http.server` does not answer them; `web.serve` does.
 - **Publish:** `valleespyr poster publish neste tarbes_andorre` copies each `web/` to `docs/<map>/`,
   makes a thumbnail from `<map>_vectors.png` and writes `docs/index.html`. GitHub Pages serves `docs/`

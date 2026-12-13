@@ -74,13 +74,13 @@ progress is in [notes/handoff.md](notes/handoff.md).
 ```sh
 uv sync --extra dev
 uv run valleespyr poster build neste      # leaves, fracture, vectors, relief, web
-uv run valleespyr poster serve neste      # the zoomable web map, http://127.0.0.1:8642/
+uv run valleespyr poster serve            # every built web map, http://127.0.0.1:8642/
 uv run valleespyr poster --help           # the stages and their options
 ```
 
 The maps are listed in [config/posters/maps.yaml](config/posters/maps.yaml),
 and everything they write goes to `build/posters/<map>/` (not in git).
-`make poster MAP=neste` and `make poster-serve MAP=neste` do the same.
+`make poster MAP=neste` and `make serve` do the same.
 
 To run from a given stage on and change a style parameter (any
 `StyleParams` field):

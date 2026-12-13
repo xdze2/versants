@@ -316,9 +316,10 @@ tendus comme des ressorts à travers les fissures.</p>
 """
 
 
-def publish(maps: list[dict], docs: Path, thumb_px: int = 900) -> Path:
+def publish(maps: list[dict], docs: Path, thumb_px: int = 900, *, link: bool = False) -> Path:
     """The web maps of ``maps`` as one static site: each ``web/`` copied to
-    ``docs``/<key>/, a thumbnail from its vectors preview, and an index page."""
+    ``docs``/<key>/ (``link``: a symlink to it, for serving the build locally),
+    a thumbnail from its vectors preview, and an index page."""
     from html import escape
 
     from PIL import Image
@@ -329,8 +330,13 @@ def publish(maps: list[dict], docs: Path, thumb_px: int = 900) -> Path:
         src, dst = m["out"] / "web", docs / m["key"]
         if not (src / "index.html").is_file():
             raise FileNotFoundError(f"{src}: run `valleespyr poster web {m['key']}` first")
+        if dst.is_symlink():
+            dst.unlink()
         shutil.rmtree(dst, ignore_errors=True)
-        shutil.copytree(src, dst)
+        if link:
+            dst.symlink_to(src.resolve(), target_is_directory=True)
+        else:
+            shutil.copytree(src, dst)
         png = m["out"] / f"{m['key']}_vectors.png"
         thumb = ""
         if png.is_file():
@@ -340,7 +346,7 @@ def publish(maps: list[dict], docs: Path, thumb_px: int = 900) -> Path:
             thumb = f'<img src="{m["key"]}/thumb.jpg" alt="" loading="lazy">'
         title = escape(m.get("title", m["key"]))
         items.append(f'<li><a href="{m["key"]}/">{thumb}<span>{title}</span></a></li>')
-        logger.info("published %s -> %s", m["key"], dst)
+        logger.info("%s %s -> %s", "linked" if link else "published", m["key"], dst)
     (docs / "index.html").write_text(_INDEX.format(items="\n".join(items)), encoding="utf-8")
     return docs / "index.html"
 
