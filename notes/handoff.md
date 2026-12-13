@@ -12,9 +12,15 @@ Valleys and ridges were hard to tell apart on the leaves.
   relief read inverted.
 - **More sky light:** `amb = 0.85`, `gain = 0.40`, `sky = 2`, `ao = 0.6`.
 - The user chose these from style studies (`poster style neste --full --set …`).
-- Neste and Tarbes → Andorra are rebuilt from `vectors`: 3.5 and 7.5 min, peak 2.2 GB. `docs/` is
-  **not** republished yet: run `make publish`, which adds about 53 MB to git.
-- Tests: 57 pass.
+- Neste and Tarbes → Andorra are rebuilt from `vectors`: 3.5 and 7.5 min, peak 2.2 GB.
+- **Thinner lines:** rivers 1.3 pt, streams 0.6 pt, paths about a third thinner, in the shared
+  `overlays.PATH_STYLE` for print and web.
+- **Bridges in the diagram:** see "Road / river diagram" in poster.md.
+  - The diagram is still off by default (`schema=none`).
+  - Full Neste studies: `neste_style_full_{bundle__final,octi__final_octi}.png`.
+  - Next: draw a river that hugs its road as an offset of that road, between its bridges.
+- `docs/` is republished (`f36b78e`); `main` is **not pushed**.
+- Tests: 59 pass.
 
 # Second session
 
