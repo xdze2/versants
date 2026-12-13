@@ -1,44 +1,46 @@
-# Poster pipeline: handoff (2026-12-13)
+# Poster pipeline
 
-This picks up the work on the fractured-map poster: the leaves (road-free side valleys) drawn as lifted relief
-blocks, and the junction land drawn as flat paper with roads or a road diagram on it. The aim is a "pro"
-pipeline that renders the whole French side (Hendaye → Collioure) without huge memory, and outputs both a
-zoomable web map and a print poster, with hand tuning through patches.
+The fractured-map poster: the leaves (road-free side valleys) drawn as lifted relief blocks, and the
+junction land drawn as flat paper with roads or a road diagram on it. The aim is a pipeline that renders
+the whole French side (Hendaye → Collioure) without huge memory, and outputs both a zoomable web map and a
+print poster, with hand tuning through patches.
 
-## Where things stand
-
-All the work is on `main` and **not pushed**. The last commit is `c0d54b4`.
+## History
 
 | Commit | What |
 |---|---|
-| `2372984` | Refactor: shared package modules (`sheet`, `layers`, `overlays`, `style`, `maps`). The scratchpad scripts are thin CLIs. |
+| `2372984` | Refactor: shared package modules (`sheet`, `layers`, `overlays`, `style`, `maps`). |
 | `2711d2d` | Print units: the figure is the printed page, symbol sizes in pt, raster ink in mm (`km_per_mm` = page scale). |
 | `78cd26f` | Memory: one leaf label raster (pointer jumping) instead of a mask per leaf; no unused shade pass. |
 | `b578edb` | `tarbes_andorre` map entry. |
 | `732867b` | `extract_leaves` runs on each river's catchment window (642 s → 188 s, +2.9 → +1.5 GB). |
 | `a976831` | **Vector dataset** `vectors.py`: every layer in page mm with stable ids → `poster.gpkg`. |
-| `c0d54b4` | **Label placement** `labels.py` + hand patches `patches.yaml`. |
-
-Uncommitted files:
-- `next.md` and `todo.md` show as deleted. This wasn't done in this session; check before committing.
-- `scratchpad/poster_neste/memprof.py` and this file are new.
+| `c0d54b4` | **Label placement** `labels.py` + hand patches. |
+| `075872e` | **Leaf relief raster** `leafrelief.py` and the **web map** `web.py`. |
 
 ## The pipeline
 
 ```
-run_leaves.py <map>     DEM condition → leaves + junction tree    → <out>/tree.pkl, leaves.geojson
-run_fracture.py <map>   partition, mesh, ties, elastic solve      → <out>/fracture.pkl (+ coarse PNG)
-run_style.py <map>      raster style render (relief, shadows)     → <map>_style[_full][_schema].png
-run_vectors.py <map>    vector dataset + label placement          → <out>/poster.gpkg, poster.json,
-                                                                    labels_report.json, <map>_vectors.png
-run_web.py <map>        leaf relief raster + web map              → <out>/leaves.tif (COG),
-                                                                    <out>/web/{vector,leaves}.pmtiles,
-                                                                    style.json, index.html
+valleespyr poster leaves <map>    DEM condition → leaves + junction tree   → tree.pkl, tree.json, leaves.geojson
+valleespyr poster fracture <map>  partition, mesh, ties, elastic solve     → fracture.pkl (+ <map>_fracture.png)
+valleespyr poster vectors <map>   vector dataset + label placement         → poster.gpkg, poster.json,
+                                                                             labels_report.json, <map>_vectors.png
+valleespyr poster relief <map>    the leaves' relief raster, by blocks     → leaves.tif (COG)
+valleespyr poster web <map>       PMTiles, MapLibre style, viewer          → web/
+valleespyr poster build <map>     all of the above (--from / --to)
+valleespyr poster serve <map>     the web map on http://127.0.0.1:8642/
+valleespyr poster style <map>     raster style study (window or --full)    → <map>_style*.png
 ```
 
-- **Scripts:** in `scratchpad/poster_neste/`. Run them as `uv run python scratchpad/poster_neste/<script> <map>`.
-- **Maps:** in `src/valleespyr/poster/maps.py` (`neste`, `garonne`, `centre`, `tarbes_andorre`). `out` is
-  `scratchpad/poster_<map>/`.
+- **Run** from the repository root (inputs are read from `data/raw/`). `make poster MAP=<map>` = `build`.
+- **Maps:** `config/posters/maps.yaml` (`neste`, `garonne`, `centre`, `tarbes_andorre`), loaded by
+  `poster/maps.py`. Outputs in `build/posters/<map>/` (gitignored; `VALLEESPYR_BUILD` moves `build/`).
+- **Hand patches:** `config/posters/patches/<map>.yaml`.
+- **Style parameters** (`StyleParams`): `--set key=value` on `vectors`, `build` and `style`. `relief` and
+  `web` reuse the params stored in `poster.json` by `vectors`, so shadows and relief stay consistent.
+- **Code:** `poster/cli.py` (click group, registered in `valleespyr.cli`), `poster/pipeline.py` (one
+  function per stage), `poster/preview.py` (the PNG previews).
+- **Profiling:** `tools/memprof.py` (peak RSS per wrapped function).
 - **Modules:** in `src/valleespyr/poster/`.
   - `leaves.py`: leaf extraction and the junction tree.
   - `fracture.py`: partition, mesh, solve, `map_lines(return_src=)`, `warp_raster`.
@@ -79,7 +81,7 @@ run_web.py <map>        leaf relief raster + web map              → <out>/leav
   - `{pos: SW}` pins a candidate position; `{dx, dy, ha, va}` pins any position, in pt;
   - `{text, size}` changes the label; `{hide: true}` hides it.
   - Patched labels are placed first and kept even where they collide. Stale ids are reported.
-  - Example: `scratchpad/poster_neste/patches.yaml`. It includes the stale id `n1` on purpose; remove it
+  - Example: `config/posters/patches/neste.yaml`. It includes the stale id `n1` on purpose; remove it
     once it's no longer needed as a demonstration.
 - **Results:** Neste 395 of 434 shown; Tarbes → Andorra 2171 of 2941 at A0.
 - **Tests:** `tests/test_poster_labels.py`. The full suite is 146 tests.
@@ -98,9 +100,9 @@ run_web.py <map>        leaf relief raster + web map              → <out>/leav
 - **Cast shadows:** the height field is `lift + vs·z` on leaves, 0 elsewhere (the paper never shades a
   leaf). That equals `render_raster`'s field on leaves wherever the leaf stands above its paper.
 - `_Sun.horizon` now slices a padded copy per step instead of gathering. It gives the same result
-  (tested) and is faster for `run_style` too.
+  (tested) and is faster for `poster style` too.
 
-### Web map (`web.py`, `run_web.py`)
+### Web map (`web.py`, `poster web`)
 
 - **Frame:** page mm laid on Web Mercator metres, 1 mm = 100 m, page lower left at (0, 0). Lon/lat mean
   nothing. Zoom z shows 1 mm = `px_per_mm(z)` px; z14 ≈ 266 dpi; "taille réelle" on screen is about z12.5.
@@ -115,7 +117,7 @@ run_web.py <map>        leaf relief raster + web map              → <out>/leav
   protomaps glyph CDN; MapLibre 5.24.1 and pmtiles 4.5.0 from unpkg.
 - **Viewer:** `index.html` (copied from `viewer.html`): layer toggles, print-scale readout, click popups,
   view in the URL hash, map errors shown in the panel.
-- **Serve:** `run_web.py <map> --serve` (port 8642). PMTiles needs HTTP Range requests:
+- **Serve:** `valleespyr poster serve <map>` (port 8642). PMTiles needs HTTP Range requests:
   `python -m http.server` does not answer them; `web.serve` does.
 - **Testing in a browser:** headless `google-chrome --screenshot` fires before MapLibre's workers have
   drawn the vector tiles. A stdlib CDP client that waits, prints the console and screenshots was used
@@ -168,7 +170,7 @@ ray-march and savefig. The solve is not the problem.
 ## Next steps (agreed direction)
 
 1. ~~Leaf relief as a raster clipped to `leaves`~~: done, `leafrelief.py`.
-2. ~~Web viewer~~: done, `web.py` + `run_web.py`.
+2. ~~Web viewer~~: done, `web.py` + `poster web`.
 3. **Print backend.** SVG/PDF from the gpkg plus the leaf raster, or QGIS.
 4. **Labels.** Avoid lines; add a drop policy by rank; maybe leader lines.
 5. **Diagram.** Rework as shared edges with line offsets.
@@ -180,7 +182,7 @@ ray-march and savefig. The solve is not the problem.
 
 ## Tools
 
-- `scratchpad/poster_neste/memprof.py` reports the peak RSS per wrapped function. It resets `VmHWM` through
+- `tools/memprof.py` reports the peak RSS per wrapped function. It resets `VmHWM` through
   `/proc/self/clear_refs` and propagates nested peaks.
 - Image checks: downscale or crop the PNGs with PIL. Set `Image.MAX_IMAGE_PIXELS=None` for the big ones.
-- Generated outputs (`*.pkl`, `*.png`, `*.gpkg`, `poster_*/`) are untracked. Keep them that way.
+- Generated outputs live in `build/` (gitignored); old experiments in `archive/` (gitignored).

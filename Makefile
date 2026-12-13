@@ -35,7 +35,7 @@ VALLEY_OVERRIDES ?= config/valley_overrides.yaml
 
 CATALOG_DIR := data/processed
 
-.PHONY: site terrain preview clean
+.PHONY: site terrain preview clean poster poster-serve
 
 # `site` is .PHONY so it always rebuilds on direct request rather than
 # tracking the output's timestamp — simpler than a pattern rule, at the cost
@@ -106,3 +106,15 @@ docs/index.html: $(PREVIEW_DEPS)
 clean:
 	rm -f docs/index.html docs/catalog_index.json
 	rm -f $(CATALOG_DIR)/*.json
+
+# --- fractured-map posters (config/posters/maps.yaml -> build/posters/<map>/)
+#   make poster MAP=neste          every stage: leaves, fracture, vectors, relief, web
+#   make poster-serve MAP=neste    the web map at http://127.0.0.1:8642/
+# One stage at a time, with options: uv run valleespyr poster --help
+MAP ?= neste
+
+poster:
+	uv run valleespyr poster build $(MAP)
+
+poster-serve:
+	uv run valleespyr poster serve $(MAP)

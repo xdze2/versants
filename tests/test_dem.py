@@ -30,7 +30,7 @@ import rasterio  # noqa: E402
 from valleespyr.hydro import dem  # noqa: E402
 
 LUTOUR_TIF = Path("data/raw/cop30_lutour.tif")
-# Gave de Lutour outlet (see scratchpad/dem_lutour.py); BD TOPO reference
+# Gave de Lutour outlet (see archive/dem_lutour.py, untracked); BD TOPO reference
 # sub-basin area is 39.34 km2.
 OUTLET_LON, OUTLET_LAT = -0.10879174, 42.87283362
 

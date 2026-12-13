@@ -13,7 +13,7 @@ and a river id (or a name), it:
   :class:`~valleespyr.hydro.rivers.River` (the disambiguation the CLI already
   does inline, factored out so both callers agree);
 * :func:`outlet_point` — derive the river's real mouth coordinate (lon, lat)
-  from tronçon geometry, the way ``scratchpad/dem_lutour.py`` hand-typed it;
+  from tronçon geometry, the way ``archive/dem_lutour.py`` (untracked) hand-typed it;
 * :func:`catchment_bbox` — a padded WGS84 tile that comfortably contains the
   basin, grown extra on the upstream sides where the basin keeps widening past
   the mapped streams;

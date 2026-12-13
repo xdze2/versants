@@ -1,56 +1,46 @@
-"""Poster maps: one entry per sheet. Paths are relative to the repository root
-(the scripts run from there: they also read ``data/raw``)."""
+"""Poster maps, read from ``config/posters/maps.yaml``: one entry per sheet.
 
+Each entry becomes a dict with its config keys (``bbox`` and outlets as
+tuples) plus ``key``, ``out`` (``build/posters/<key>/``, where every stage
+writes) and ``patches`` (``config/posters/patches/<key>.yaml``, the hand label
+patches). Paths are relative to the repository root: the CLI runs from there
+(it also reads ``data/raw``).
+"""
+
+from __future__ import annotations
+
+import os
 from pathlib import Path
 
-_SCRATCH = Path("scratchpad")
+import yaml
 
-MAPS = {
-    "neste": {
-        "title": "La Neste",
-        "bbox": (0.05, 42.62, 0.65, 43.15),
-        "outlet": (0.56590643, 43.07517088),  # Neste -> Garonne, Montréjeau
-        "root_label": "→ la Garonne · Montréjeau",
-        "names": "ign",
-        "out": _SCRATCH / "poster_neste",
-        "page_mm": (841, 594),
-    },
-    "garonne": {
-        "title": "La Garonne à Montréjeau",
-        "bbox": (0.05, 42.60, 1.05, 43.15),
-        "outlet": (0.5895, 43.0780),  # just below the Neste confluence
-        "root_label": "→ Saint-Gaudens · Toulouse",
-        "names": "osm",  # IGN tronçons stop at 0.676°E: no Aran, no upper Garonne
-        "out": _SCRATCH / "poster_garonne",
-        "page_mm": (1189, 841),
-    },
-    # several rivers side by side: one tree each, merged (leaves.merge_trees)
-    "centre": {
-        "title": "Gave de Pau · Adour · Neste · Garonne",
-        "bbox": (-0.40, 42.62, 1.05, 43.27),
-        "outlets": {  # main-channel cells checked on the conditioned DEM
-            "Gave de Pau": (-0.0626, 43.0982),  # Lourdes
-            "Adour": (0.0835, 43.2460),  # Tarbes
-            "Garonne": (0.5924, 43.0788),  # Montréjeau, below the Neste
-        },
-        "names": "mixed",  # OSM names everywhere, IGN where it covers (France, west of 0.676°E)
-        "out": _SCRATCH / "poster_centre",
-        "cell_km": 0.15,
-        "px_km": 0.035,  # coarser texture: the sheet is 4x the Neste
-    },
-    # first step toward the whole French side: Tarbes to Andorra
-    "tarbes_andorre": {
-        "title": "De Tarbes à l'Andorre · Adour · Garonne · Salat · Ariège",
-        "bbox": (-0.05, 42.50, 2.10, 43.32),
-        "outlets": {  # on the OSM river lines, below the last tributary taken in
-            "Adour": (0.0835, 43.2460),  # Tarbes
-            "Garonne": (0.97418, 43.17353),  # Roquefort, 1.5 km below the Salat
-            "Ariège": (1.60508, 42.97340),  # Foix, below the Arget
-        },
-        "names": "mixed",
-        "out": _SCRATCH / "poster_tarbes_andorre",
-        "cell_km": 0.15,
-        "px_km": 0.05,  # probe: coarse texture
-        "page_mm": (1189, 841),
-    },
-}
+CONFIG = Path("config/posters")
+BUILD = Path(os.environ.get("VALLEESPYR_BUILD", "build")) / "posters"
+
+
+def _entry(key: str, m: dict) -> dict:
+    m = dict(m)
+    m["key"] = key
+    m["bbox"] = tuple(m["bbox"])
+    if "outlet" in m:
+        m["outlet"] = tuple(m["outlet"])
+    if "outlets" in m:
+        m["outlets"] = {k: tuple(v) for k, v in m["outlets"].items()}
+    if "page_mm" in m:
+        m["page_mm"] = tuple(m["page_mm"])
+    m["out"] = BUILD / key
+    m["patches"] = CONFIG / "patches" / f"{key}.yaml"
+    return m
+
+
+def load_maps(path: Path = CONFIG / "maps.yaml") -> dict[str, dict]:
+    return {k: _entry(k, v) for k, v in (yaml.safe_load(path.read_text()) or {}).items()}
+
+
+def get_map(key: str, path: Path = CONFIG / "maps.yaml") -> dict:
+    maps = load_maps(path)
+    if key not in maps:
+        raise KeyError(f"no poster map {key!r} in {path} (have: {', '.join(maps)})")
+    m = maps[key]
+    m["out"].mkdir(parents=True, exist_ok=True)
+    return m

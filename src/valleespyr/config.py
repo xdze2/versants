@@ -2,7 +2,7 @@
 
 The study area config is the source of truth for the WFS dump extent (stage
 1) and the list of root rivers each get their own catalog build (stage 5) —
-see ``app_design.md``'s "Study area config" note. This module only parses it
+see ``notes/app_design.md``'s "Study area config" note. This module only parses it
 into plain values; wiring those values into the CLI's option defaults and
 into the Makefile is separate.
 """

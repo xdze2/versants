@@ -1,6 +1,7 @@
 """Peak RSS per stage: wrap functions, reset VmHWM before each, report peak - start.
 
-    uv run python scratchpad/poster_neste/memprof.py scratchpad/poster_neste/run_fracture.py <map>
+    uv run python tools/memprof.py poster fracture <map>       # any `valleespyr` command
+    uv run python tools/memprof.py path/to/script.py [args]   # or a script
 
 Add targets to the list below to profile other functions (e.g. vectors.build)."""
 import functools, importlib, runpy, sys
@@ -66,6 +67,10 @@ targets = [
     ("valleespyr.poster.style", "render_raster", "RENDER RASTER (total)"),
     ("valleespyr.poster.style", "draw_overlays", "overlays (vectors)"),
     ("matplotlib.figure", "Figure.savefig", "savefig"),
+    ("valleespyr.poster.vectors", "build", "VECTORS BUILD"),
+    ("valleespyr.poster.leafrelief", "render_block", "relief block"),
+    ("valleespyr.poster.web", "vector_tiles", "vector tiles"),
+    ("valleespyr.poster.web", "raster_tiles", "raster tiles"),
 ]
 for m, n, l in targets:
     w = wrap(m, n, l)
@@ -76,7 +81,14 @@ for m, n, l in targets:
 import valleespyr.poster.maplayers as ml
 for n in ("relief", "landcover"):
     setattr(st, n, getattr(ml, n))
-script = sys.argv[1]
-sys.argv = sys.argv[1:]
-runpy.run_path(script, run_name="__main__")
+if sys.argv[1].endswith(".py"):
+    script = sys.argv[1]
+    sys.argv = sys.argv[1:]
+    runpy.run_path(script, run_name="__main__")
+else:  # a valleespyr command line
+    from valleespyr.cli import cli
+    try:
+        cli.main(args=sys.argv[1:], prog_name="valleespyr", standalone_mode=False)
+    except SystemExit:
+        pass
 print(f"process peak since last reset, final RSS {rss('VmRSS'):.0f} MB")

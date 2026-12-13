@@ -1,5 +1,5 @@
 # Study area: bounds the data pull (WFS dump extent) and lists the root
-# rivers to build a catalog for. See app_design.md "Data sources" for how
+# rivers to build a catalog for. See notes/app_design.md "Data sources" for how
 # the study area extent relates to what's actually shown (extent-bounded,
 # not elevation/relief-filtered).
 name: pyrenees-garonne

@@ -55,7 +55,7 @@ vegetation, paths by difficulty, summits, lakes, huts).
 ![la Neste — fractured map: car map in the valley floors, hiking map in the walk-in valleys, cols as springs across the cracks](docs/images/neste_fracture_map.jpg)
 
 Prototype on la Neste; notes in
-[logs/2026-12-10_poster_fracture_map.md](logs/2026-12-10_poster_fracture_map.md).
+[notes/journal/2026-12-10_poster_fracture_map.md](notes/journal/2026-12-10_poster_fracture_map.md).
 Next step: the same map for the whole Pyrenees.
 
 ## How it's built, in one paragraph
@@ -68,8 +68,8 @@ elevation model. Everything — the tree, the maps, the 3D terrain blocks — is
 precomputed offline into static JSON/HTML and published as a GitHub Pages
 site with no server component.
 
-See **[app_requirements.md](app_requirements.md)** for what the app does and
-its UI, and **[app_design.md](app_design.md)** for the technical choices,
+See **[notes/app_requirements.md](notes/app_requirements.md)** for what the app does and
+its UI, and **[notes/app_design.md](notes/app_design.md)** for the technical choices,
 data sources, and algorithms behind it.
 
 ## Running locally
@@ -82,6 +82,22 @@ python3 -m http.server 8000 --directory docs
 ```
 
 then open <http://localhost:8000/>.
+
+### Posters
+
+The fractured-map posters are built by the `valleespyr poster` commands, one
+stage at a time or all at once, for a map of
+[config/posters/maps.yaml](config/posters/maps.yaml); everything they write
+goes to `build/posters/<map>/` (not in git):
+
+```sh
+uv run valleespyr poster build neste      # leaves, fracture, vectors, relief, web
+uv run valleespyr poster serve neste      # the zoomable web map, http://127.0.0.1:8642/
+uv run valleespyr poster --help           # the stages and their options
+```
+
+Hand label patches live in `config/posters/patches/<map>.yaml`; the pipeline
+notes in [notes/poster.md](notes/poster.md).
 
 ## Status
 

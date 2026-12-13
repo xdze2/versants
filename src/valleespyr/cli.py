@@ -1521,6 +1521,11 @@ def _render_tree(node: dict, *, max_depth: int | None) -> list[str]:
     return lines
 
 
+from .poster.cli import poster  # noqa: E402
+
+cli.add_command(poster)
+
+
 def main() -> None:
     try:
         cli(obj={})
