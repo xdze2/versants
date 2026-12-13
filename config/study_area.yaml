@@ -1,20 +1,18 @@
-# Study area: bounds the data pull (WFS dump extent) and lists the root
-# rivers to build a catalog for. See notes/app_design.md "Data sources" for how
-# the study area extent relates to what's actually shown (extent-bounded,
-# not elevation/relief-filtered).
+# Study area: the extent and sources of the IGN data pull (`valleespyr wfs dump`),
+# e.g. the BD TOPO stream segments the posters read:
+#
+#   uv run valleespyr wfs dump --layer BDTOPO_V3:troncon_hydrographique --srs EPSG:4326 \
+#       -o data/raw/troncon_hydrographique_pyrenees.parquet
+#
+# (--srs EPSG:4326: the posters filter that file by a lon/lat box.)
 name: pyrenees-garonne
 description: >-
   The French Pyrenees, capped on the north at Lourdes / Saint-Girons
-  latitude — covers la Garonne's and l'Adour's Pyrenean headwaters, not
-  their lowland course toward Toulouse or Bayonne. The bbox fed to the WFS
-  dump step, ahead of the river-graph / catalog build.
+  latitude: the Pyrenean headwaters of la Garonne and l'Adour, not their
+  lowland course toward Toulouse or Bayonne.
 
-# Pyrenees-only band: French side of the range, from the Atlantic coast
-# near Bayonne to the Mediterranean near Perpignan, capped on the north at
-# Lourdes / Saint-Girons latitude rather than reaching up to Toulouse — la
-# Garonne and l'Adour are only tracked through their Pyrenean headwaters
-# here, not their full lowland course. Widen or split per-root if a single
-# bbox this large makes a WFS dump unwieldy.
+# French side of the range, from the Atlantic near Bayonne to the
+# Mediterranean near Perpignan. Widen it before posters reach further north.
 bbox_wgs84: [-1.7, 42.0, 3.1, 43.15]  # minx, miny, maxx, maxy (lon/lat)
 
 crs: EPSG:2154  # Lambert-93, working CRS
@@ -23,21 +21,3 @@ sources:
   wfs_endpoint: https://data.geopf.fr/wfs/ows
   troncon_layer: BDTOPO_V3:troncon_hydrographique
   watershed_layer: BDTOPO_V3:bassin_versant_topographique
-
-# Root rivers to build a catalog for (name or stable cours_d_eau id — prefer
-# id once known, since the Makefile's comment notes name-matching is
-# ambiguous). Each becomes one `valleespyr catalog <root>` build.
-#
-# Ids resolved via `valleespyr hydro rivers show <name> --from-file ...`:
-# la Garonne against data/raw/troncon_hydrographique_pyrenees.parquet
-# (53.9 km, unambiguous vs. the unrelated "Ruisseau de la Garonne"); l'Adour
-# the same way (334.0 km, unambiguous vs. its "Bras de l'Adour" /
-# "l'Adour de Gripp" etc. side channels and tributaries). l'Agout (a Tarn
-# tributary near Castres, outside the Pyrenees/Garonne study area) was a
-# placeholder mistake in the original config — replaced with l'Adour, the
-# other major Pyrenees-draining river alongside la Garonne.
-roots:
-  - name: la Garonne
-    cours_d_eau_id: COURDEAU0000002000894629
-  - name: l'Adour
-    cours_d_eau_id: COURDEAU0000002000898951

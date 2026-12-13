@@ -1,3 +1,3 @@
-"""valleespyr — 3D visualization of Pyrénées mountain valleys."""
+"""valleespyr — fractured-map posters of Pyrenean rivers."""
 
 __version__ = "0.1.0"

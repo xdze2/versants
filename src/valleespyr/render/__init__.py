@@ -1,1 +1,1 @@
-"""Rendering: catalog HTML, terrain baking, and shared relief/basemap helpers."""
+"""Shared relief helpers (:mod:`.hillshade`)."""
