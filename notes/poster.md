@@ -96,6 +96,19 @@ valleespyr poster style <map>     raster style study (window or --full)    → <
 - **Shadows:** each leaf's rim is swept away from the sun. The length at each rim vertex is
   `(lift + vs·(z − z_outlet)) / tan(alt)`, capped at 8 km. Leaf-on-leaf shadows are not modelled.
 
+### Road / river diagram (`schematic.diagram`, `schema=simplify|octi|bundle`)
+
+- **One noded network:** roads and rivers are noded together (`node_together`). Every bridge (a river
+  meeting a road) is an end of the edges on both sides, and generalisation keeps edge ends, so bridges
+  never move.
+- **No crossing the ground does not have:** after generalising, any two edges that cross elsewhere, or
+  overlap for more than `node_mm` (0.6 mm), fall back a level (half the tolerance, down to the original
+  line after 4 halvings). The less important line gives way: a river before a road, a minor road before a
+  major one. Touching within `node_mm` of a shared node (two lines leaving it along the same 45° leg) is
+  allowed.
+- **Neste, Arreau window:** 223 road and 198 river edges, 91 bridges, 0 extra crossings. 369 edges stay
+  fully generalised; 25, mostly rivers hugging a road, go back to their original line.
+
 ### Labels (`labels.place`)
 
 - **Placement:** greedy by `rank`, then size. Each label takes the first of its kind's candidate positions
@@ -179,9 +192,11 @@ ray-march and savefig. The solve is not the problem.
 - **Neste bbox:** it clips the catchment on its east edge. One leaf touches the last grid column.
 - **Same-name places:** two labels read "Cazaux-Debat" near Avajan / Ris. It may be a duplicate place in
   OSM; check.
-- **Diagram (`schema=bundle`):**
+- **Diagram (`schema=octi|bundle`):**
+  - bridges are consistent (`schematic.node_together` + fallback, see below), but a river hugging a road
+    falls back to its detailed line between its bridges, wiggly beside the clean road; the planned
+    fix is shared edges with offsets;
   - river and road are generalised separately, which gives staggered steps;
-  - the river changes side at crossings;
   - octilinear has no per-junction direction conflict check;
   - `bundle()` is O(points × segments);
   - the 0.9 mm river offset is smaller than the road casing.

@@ -18,10 +18,14 @@ Works on polylines already in the output frame (km). The steps, each optional:
 
 from __future__ import annotations
 
+import logging
+
 import numpy as np
 import shapely
 from shapely.geometry import LineString, MultiLineString
 from shapely.ops import nearest_points
+
+logger = logging.getLogger(__name__)
 
 _DIRS = np.array([[np.cos(a), np.sin(a)] for a in np.radians(np.arange(0, 360, 45))])
 
@@ -193,32 +197,173 @@ def bundle(line: np.ndarray, net: list[np.ndarray], reach_km: float, offset_km: 
 
 
 
+def node_together(roads: list[np.ndarray], classes: list[int], rivers: list[np.ndarray], grid_km: float = 1e-4
+                  ) -> tuple[list[np.ndarray], list[int], list[np.ndarray], int]:
+    """Roads and rivers noded as one network: (road edges, their classes, river
+    edges, number of bridges). Each edge runs between junctions, loose ends and
+    bridges (a river meeting a road), so a bridge is an end of the road edges
+    and of the river edges that meet there, and generalising an edge with its
+    ends fixed never moves it."""
+    rg = [LineString(ln) for ln in roads if len(ln) >= 2]
+    rc = np.array([c for ln, c in zip(roads, classes, strict=True) if len(ln) >= 2], dtype=int)
+    vg = [LineString(ln) for ln in rivers if len(ln) >= 2]
+    if not rg and not vg:
+        return [], [], [], 0
+    noded = shapely.set_precision(shapely.unary_union(rg + vg), grid_km)
+    pieces = [np.asarray(g.coords) for g in getattr(noded, "geoms", [noded]) if not g.is_empty]
+    rtree = shapely.STRtree(rg) if rg else None
+    mids = [LineString(p).interpolate(0.5, normalized=True) for p in pieces]
+    is_road = np.array([bool(rtree is not None and len(rtree.query(m, predicate="dwithin", distance=10 * grid_km)))
+                        for m in mids])
+    ends = {}
+    for p, r in zip(pieces, is_road, strict=True):
+        for q in (tuple(p[0]), tuple(p[-1])):
+            ends.setdefault(q, set()).add(bool(r))
+    bridges = {q for q, k in ends.items() if len(k) == 2}
+    road_e = _merge([p for p, r in zip(pieces, is_road, strict=True) if r], bridges)
+    riv_e = _merge([p for p, r in zip(pieces, is_road, strict=True) if not r], bridges)
+    cls = []
+    for e in road_e:
+        hit = rtree.query(LineString(e).interpolate(0.5, normalized=True), predicate="dwithin",
+                          distance=10 * grid_km)
+        cls.append(int(rc[hit].min()) if len(hit) else int(rc.max()))
+    return road_e, cls, riv_e, len(bridges)
+
+
+def _merge(pieces: list[np.ndarray], stop: set) -> list[np.ndarray]:
+    """Join pieces end to end through the nodes where exactly two of them meet,
+    except at the ``stop`` nodes."""
+    at: dict[tuple, list[int]] = {}
+    for i, p in enumerate(pieces):
+        at.setdefault(tuple(p[0]), []).append(i)
+        at.setdefault(tuple(p[-1]), []).append(i)
+
+    def through(q):
+        return len(at[q]) == 2 and q not in stop
+
+    used = np.zeros(len(pieces), bool)
+    out = []
+
+    def walk(i, start):
+        """Pieces from piece ``i`` leaving node ``start``, as one polyline."""
+        line, q = [], start
+        while True:
+            used[i] = True
+            p = pieces[i] if tuple(pieces[i][0]) == q else pieces[i][::-1]
+            line.append(p if not line else p[1:])
+            q = tuple(p[-1])
+            if not through(q):
+                return np.vstack(line)
+            nxt = [k for k in at[q] if not used[k]]
+            if not nxt:  # a closed loop
+                return np.vstack(line)
+            i = nxt[0]
+
+    for i, p in enumerate(pieces):  # from every edge end first
+        for q in (tuple(p[0]), tuple(p[-1])):
+            if not used[i] and not through(q):
+                out.append(walk(i, q))
+    for i, p in enumerate(pieces):  # loops with no end
+        if not used[i]:
+            out.append(walk(i, tuple(p[0])))
+    return out
+
+
+def crossings(geoms: list[LineString], eps: float = 1e-6) -> list[tuple[int, int]]:
+    """Pairs of lines that meet anywhere else than within ``eps`` of an end they
+    share (two lines leaving a node along the same 45° leg touch there: that is
+    not a crossing), or that run on top of each other for more than ``eps``."""
+    tree = shapely.STRtree(geoms)
+    a, b = tree.query(geoms, predicate="intersects")
+    out = []
+    for i, j in zip(a, b, strict=True):
+        if i >= j:
+            continue
+        gi, gj = geoms[i], geoms[j]
+        ei = {gi.coords[0], gi.coords[-1]}
+        shared = [q for q in (gj.coords[0], gj.coords[-1]) if q in ei]
+        inter = gi.intersection(gj)
+        if inter.length > eps:
+            out.append((int(i), int(j)))
+            continue
+        if shared:
+            inter = inter.difference(shapely.MultiPoint(shared).buffer(eps))
+        if not inter.is_empty:
+            out.append((int(i), int(j)))
+    return out
+
+
 def diagram(segs: list[np.ndarray], classes: list[int], rivers: list[np.ndarray], *, mode: str,
             km_per_mm: float, tol_mm: float = 1.2, radius_mm: float = 1.5, max_turn_deg: float = 110.0,
-            reach_mm: float = 3.0, offset_mm: float = 0.9) -> dict:
+            reach_mm: float = 3.0, offset_mm: float = 0.9, levels: int = 4, node_mm: float = 0.6) -> dict:
     """Roads and rivers as a diagram, sizes in print mm (``km_per_mm`` the page scale).
 
     ``mode``: ``simplify`` (Douglas-Peucker, switchbacks straightened, Chaikin
     smoothing), ``octi`` (then 45° legs and fillets) or ``bundle`` (octi, plus
-    the rivers pulled alongside the class 0-3 roads). The roads are one
-    network, every class together, so junctions stay joined.
-    Returns ``{"edges", "classes", "originals", "rivers"}``."""
+    the rivers pulled alongside the class 0-3 roads).
+
+    Roads and rivers are one noded network (:func:`node_together`): every
+    bridge is an edge end on both lines, and generalisation keeps the ends.
+    Two generalised edges that cross anywhere else (a crossing the ground does
+    not have) both fall back a level: half the tolerance, down to the
+    original line after ``levels`` halvings. The originals only meet at
+    nodes, so the diagram ends with the real crossings, bridges included,
+    and only those. Lines touching within ``node_mm`` of a node they share
+    (leaving it along the same leg) are not a crossing.
+    Returns ``{"edges", "classes", "originals", "rivers", "bridges"}``."""
     tol, rad = tol_mm * km_per_mm, radius_mm * km_per_mm
-    edges, ecls = network(segs, classes)
-    orig = edges
-    edges = despike(simplify_edges(edges, tol), max_turn_deg)
-    riv = despike(simplify_edges(rivers, tol), max_turn_deg)
-    if mode == "simplify":
-        edges, riv = smooth(edges, 3), smooth(riv, 3)
-    else:
-        edges = fillet(octilinear(edges, orig), rad)
-        riv = fillet(octilinear(riv), rad)
-        if mode == "bundle":
-            main = [e for e, c in zip(edges, ecls, strict=True) if c <= 3]
-            riv = [bundle(r, main, reach_mm * km_per_mm, offset_mm * km_per_mm) for r in riv]
-            # the pull leaves a jitter along the roads' corners: generalise again
-            riv = fillet(octilinear(despike(simplify_edges(riv, 0.3 * km_per_mm), max_turn_deg)), rad)
-    return {"edges": edges, "classes": ecls, "originals": orig, "rivers": riv}
+    edges, ecls, riv, n_bridges = node_together(segs, classes, rivers)
+    n_r = len(edges)
+    orig = edges + riv
+    main = None
+
+    def gen(k: int, lvl: int) -> np.ndarray:
+        nonlocal main
+        e = orig[k]
+        if lvl >= levels:
+            return e
+        t = tol / 2**lvl
+        g = despike(simplify_edges([e], t), max_turn_deg)
+        if mode == "simplify":
+            return smooth(g, 3)[0]
+        g = fillet(octilinear(g, [e]), rad * min(1.0, 2.0 / 2**lvl))[0]
+        if mode == "bundle" and k >= n_r and lvl == 0:
+            if main is None:
+                main = [cur[i] for i in range(n_r) if ecls[i] <= 3]
+            b = bundle(g, main, reach_mm * km_per_mm, offset_mm * km_per_mm)
+            b[0], b[-1] = g[0], g[-1]  # bridges and ends stay put
+            g = fillet(octilinear(despike(simplify_edges([b], 0.3 * km_per_mm), max_turn_deg)), rad)[0]
+        return g
+
+    lvl = np.zeros(len(orig), int)
+    cur = [None] * len(orig)
+    for k in range(n_r):  # roads first: the bundled rivers follow them
+        cur[k] = gen(k, 0)
+    for k in range(n_r, len(orig)):
+        cur[k] = gen(k, 0)
+    rounds = 0
+    while True:
+        bad = crossings([LineString(g) for g in cur], node_mm * km_per_mm)
+        # the less important line gives way: a river before a road, a minor
+        # road before a major one; both when equal (or one cannot go further)
+        rank = [ecls[k] if k < n_r else 99 for k in range(len(orig))]
+        bump = set()
+        for i, j in bad:
+            yield_ = [k for k in (i, j) if lvl[k] < levels]
+            if len(yield_) == 2 and rank[i] != rank[j]:
+                yield_ = [i if rank[i] > rank[j] else j]
+            bump.update(yield_)
+        if not bump:
+            break
+        rounds += 1
+        for k in bump:
+            lvl[k] += 1
+            cur[k] = gen(k, int(lvl[k]))
+    logger.info("diagram %s: %d road and %d river edges, %d bridges; %d rounds, edges per level %s, "
+                "%d crossings left", mode, n_r, len(riv), n_bridges, rounds,
+                np.bincount(lvl, minlength=levels + 1).tolist(), len(bad))
+    return {"edges": cur[:n_r], "classes": ecls, "originals": orig[:n_r], "rivers": cur[n_r:],
+            "bridges": n_bridges}
 
 
 def snap_to_vertex(xy: np.ndarray, edges: list[np.ndarray], max_km: float) -> np.ndarray:
