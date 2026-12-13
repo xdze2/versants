@@ -258,6 +258,29 @@ def _mask_polygon(mask: np.ndarray, transform, simplify_deg: float) -> Any:
     return poly.buffer(0).simplify(simplify_deg)
 
 
+def _river_window(cg: ConditionedGrid, river_mask: np.ndarray) -> tuple[ConditionedGrid, tuple[slice, slice]]:
+    """The conditioned grid cut to the river's bounding box (plus one cell).
+    A catchment takes no inflow from outside, so accumulation inside the
+    window equals accumulation on the whole grid. Flow outside the catchment
+    is blanked (nodata): edge cells would otherwise drain off the window,
+    which pysheds cannot index."""
+    from pysheds.grid import Grid
+    from pysheds.sview import Raster, ViewFinder
+
+    rows, cols = np.nonzero(river_mask.any(axis=1))[0], np.nonzero(river_mask.any(axis=0))[0]
+    h, w = river_mask.shape
+    win = (slice(max(rows[0] - 1, 0), min(rows[-1] + 2, h)), slice(max(cols[0] - 1, 0), min(cols[-1] + 2, w)))
+    shape_ = (win[0].stop - win[0].start, win[1].stop - win[1].start)
+    vf = ViewFinder(affine=cg.grid.affine * Affine.translation(win[1].start, win[0].start), shape=shape_,
+                    nodata=cg.fdir.nodata, crs=cg.grid.crs)
+    fd = np.array(np.asarray(cg.fdir)[win])
+    fd[~river_mask[win]] = cg.fdir.nodata
+    fdir = Raster(fd, viewfinder=vf)
+    acc = np.asarray(cg.acc)[win]
+    return ConditionedGrid(grid=Grid(viewfinder=vf), fdir=fdir, acc=acc, crs=cg.crs,
+                           depression_fill_frac=cg.depression_fill_frac), win
+
+
 # ------------------------------------------------------------------------ main
 
 
@@ -278,23 +301,33 @@ def extract_leaves(
     a departmental road climbs to its col). Without them those valleys have no
     branch at all and show up as holes."""
     grid = cg.grid
-    fdir = np.asarray(cg.fdir)
     acc_cells = np.asarray(cg.acc)
-    h, w = fdir.shape
     transform = grid.affine
-    cell_km2 = _cell_area_km2(grid, (h, w))
     simplify_deg = simplify_m / 111_320
 
     # 1. whole-river catchment (snap the outlet to the strongest channel nearby)
     # (numpy snap: the max-accumulation cell within ~300 m of the given point)
     c0, r0 = (~transform) * outlet_lonlat
     r0, c0, rad = int(r0), int(c0), 10
-    win = acc_cells[r0 - rad : r0 + rad + 1, c0 - rad : c0 + rad + 1]
-    dr, dc = np.unravel_index(int(np.argmax(win)), win.shape)
+    near = acc_cells[r0 - rad : r0 + rad + 1, c0 - rad : c0 + rad + 1]
+    dr, dc = np.unravel_index(int(np.argmax(near)), near.shape)
     o_row, o_col = r0 - rad + int(dr), c0 - rad + int(dc)
     x0, y0 = transform * (o_col + 0.5, o_row + 0.5)
     # index addressing: xytype="coordinate" rounds to a neighbouring cell
     river_mask = np.asarray(grid.catchment(x=o_col, y=o_row, fdir=cg.fdir, xytype="index")).astype(bool)
+
+    # everything below runs on the river's own window; rows / cols / keys
+    # handed out stay in whole-grid cells (R0, C0 offset), so rivers merge
+    cg, win = _river_window(cg, river_mask)
+    river_mask = np.ascontiguousarray(river_mask[win])
+    R0, C0 = win[0].start, win[1].start
+    o_row, o_col = o_row - R0, o_col - C0
+    grid = cg.grid
+    fdir = np.asarray(cg.fdir)
+    h, w = fdir.shape
+    transform = grid.affine
+    cell_km2 = _cell_area_km2(grid, (h, w))
+    logger.info("river window %dx%d cells", h, w)
 
     # 2. upstream area (km²) and upstream road cells, both via weighted accumulation
     from pysheds.sview import Raster
@@ -342,7 +375,7 @@ def extract_leaves(
     boxes = ndimage.find_objects(lab + 1)  # leaf i: rows / cols of its bounding box
 
     with rasterio.open(dem_path) as src:
-        dem = src.read(1)
+        dem = src.read(1, window=((win[0].start, win[0].stop), (win[1].start, win[1].stop)))
 
     leaves: list[Leaf] = []
     for i, (r, c, kind) in enumerate(outlets):
@@ -352,8 +385,8 @@ def extract_leaves(
         leaves.append(
             Leaf(
                 id=i,
-                row=int(r),
-                col=int(c),
+                row=int(r) + R0,
+                col=int(c) + C0,
                 lon=float(lon),
                 lat=float(lat),
                 area_km2=float(area[r, c]),
@@ -367,7 +400,7 @@ def extract_leaves(
     paths_cells: dict[int, list[tuple[int, int]]] = {}
     visits: dict[tuple[int, int], int] = {}
     for lf in leaves:
-        r, c = lf.row, lf.col
+        r, c = lf.row - R0, lf.col - C0
         path = [(r, c)]
         while (r, c) != (o_row, o_col) and nr[r, c] >= 0 and river_mask[nr[r, c], nc[r, c]]:
             r, c = int(nr[r, c]), int(nc[r, c])
@@ -385,7 +418,7 @@ def extract_leaves(
     root_cell = (o_row, o_col)
 
     def key(cell):
-        return "root" if cell == root_cell else f"J{cell[0]}_{cell[1]}"
+        return "root" if cell == root_cell else f"J{cell[0] + R0}_{cell[1] + C0}"
 
     def lonlat(cell):
         x, y = transform * (cell[1] + 0.5, cell[0] + 0.5)
