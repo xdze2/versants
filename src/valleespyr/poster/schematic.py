@@ -191,3 +191,42 @@ def bundle(line: np.ndarray, net: list[np.ndarray], reach_km: float, offset_km: 
         out[i] = (1 - w) * q + w * (near + n * offset_km)
     return out
 
+
+
+def diagram(segs: list[np.ndarray], classes: list[int], rivers: list[np.ndarray], *, mode: str,
+            km_per_mm: float, tol_mm: float = 1.2, radius_mm: float = 1.5, max_turn_deg: float = 110.0,
+            reach_mm: float = 3.0, offset_mm: float = 0.9) -> dict:
+    """Roads and rivers as a diagram, sizes in print mm (``km_per_mm`` the page scale).
+
+    ``mode``: ``simplify`` (Douglas-Peucker, switchbacks straightened, Chaikin
+    smoothing), ``octi`` (then 45° legs and fillets) or ``bundle`` (octi, plus
+    the rivers pulled alongside the class 0-3 roads). The roads are one
+    network, every class together, so junctions stay joined.
+    Returns ``{"edges", "classes", "originals", "rivers"}``."""
+    tol, rad = tol_mm * km_per_mm, radius_mm * km_per_mm
+    edges, ecls = network(segs, classes)
+    orig = edges
+    edges = despike(simplify_edges(edges, tol), max_turn_deg)
+    riv = despike(simplify_edges(rivers, tol), max_turn_deg)
+    if mode == "simplify":
+        edges, riv = smooth(edges, 3), smooth(riv, 3)
+    else:
+        edges = fillet(octilinear(edges, orig), rad)
+        riv = fillet(octilinear(riv), rad)
+        if mode == "bundle":
+            main = [e for e, c in zip(edges, ecls, strict=True) if c <= 3]
+            riv = [bundle(r, main, reach_mm * km_per_mm, offset_mm * km_per_mm) for r in riv]
+            # the pull leaves a jitter along the roads' corners: generalise again
+            riv = fillet(octilinear(despike(simplify_edges(riv, 0.3 * km_per_mm), max_turn_deg)), rad)
+    return {"edges": edges, "classes": ecls, "originals": orig, "rivers": riv}
+
+
+def snap_to_vertex(xy: np.ndarray, edges: list[np.ndarray], max_km: float) -> np.ndarray:
+    """The nearest vertex of ``edges`` within ``max_km`` of ``xy``, else ``xy``."""
+    best, bd = xy, max_km
+    for e in edges:
+        dd = np.hypot(e[:, 0] - xy[0], e[:, 1] - xy[1])
+        j = int(dd.argmin())
+        if dd[j] < bd:
+            best, bd = e[j], dd[j]
+    return best
