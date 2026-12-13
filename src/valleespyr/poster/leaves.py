@@ -37,6 +37,8 @@ import geopandas as gpd
 import numpy as np
 import rasterio
 from rasterio import features
+from rasterio.transform import Affine
+from scipy import ndimage
 from shapely import union_all
 from shapely.geometry import LineString, shape
 
@@ -217,6 +219,38 @@ def _cell_area_km2(grid, shape_: tuple[int, int]) -> np.ndarray:
     return np.repeat((dx * dy)[:, None], shape_[1], axis=1)
 
 
+def _first_mark_downstream(mark: np.ndarray, nxt: np.ndarray, cells: np.ndarray) -> np.ndarray:
+    """For each cell (flat index) in ``cells``: ``mark`` (>= 0) of the first
+    marked cell on its D8 path downstream, itself included; -1 if none.
+    ``nxt`` is each cell's downstream cell (-1 at a sink). Pointer jumping:
+    marked cells are settled first, so a jump never skips one."""
+    own = mark.copy()
+    done = mark >= 0
+    ptr = nxt.copy()
+    todo = cells[~done[cells]]
+    while len(todo):
+        p = ptr[todo]
+        end = p < 0
+        hit = ~end & done[np.maximum(p, 0)]
+        own[todo[hit]] = own[p[hit]]
+        settled = end | hit
+        done[todo[settled]] = True
+        todo = todo[~settled]
+        ptr[todo] = ptr[ptr[todo]]
+    return own
+
+
+def _leaf_labels(outlets: list[tuple[int, int, str]], nxt: np.ndarray, cells: np.ndarray,
+                 shape_: tuple[int, int]) -> np.ndarray:
+    """(H, W) index into ``outlets`` of the leaf each cell drains into, -1 in
+    none. Leaf catchments never nest (a walk outlet's whole catchment is
+    road-free; a roaded one holds no walk leaf), so one label per cell."""
+    mark = np.full(shape_[0] * shape_[1], -1, np.int32)
+    for i, (r, c, _k) in enumerate(outlets):
+        mark[r * shape_[1] + c] = i
+    return _first_mark_downstream(mark, nxt, cells).reshape(shape_)
+
+
 def _mask_polygon(mask: np.ndarray, transform, simplify_deg: float) -> Any:
     shapes = features.shapes(mask.astype(np.uint8), mask=mask, transform=transform)
     polys = [shape(g) for g, v in shapes if v == 1]
@@ -291,15 +325,12 @@ def extract_leaves(
     logger.info("%d leaf outlets (min %.1f km², road tol %d cells)", len(rows), min_area_km2, road_tol_cells)
     outlets = [(int(r), int(c), "walk") for r, c in sorted(zip(rows, cols), key=lambda rc: -area[rc])]
 
-    def catch_mask(r, c):
-        return np.asarray(grid.catchment(x=int(c), y=int(r), fdir=cg.fdir, xytype="index")).astype(bool)
-
-    masks = {(r, c): catch_mask(r, c) for r, c, _k in outlets}
+    # leaf catchments as one label raster (a mask per leaf would cost a grid each)
+    nxt = np.where(has_down, nr * w + nc, -1).ravel()
+    cells = np.flatnonzero(river_mask.ravel())
+    lab = _leaf_labels(outlets, nxt, cells, (h, w))
     if roaded_min_km2:
-        walk = np.zeros(fdir.shape, bool)
-        for m in masks.values():
-            walk |= m
-        leaf_up = accumulate(walk.astype(np.float64))
+        leaf_up = accumulate((lab >= 0).astype(np.float64))
         down_leaf = np.zeros(fdir.shape)
         down_leaf[has_down] = leaf_up[nr[has_down], nc[has_down]]
         is_road_outlet = river_mask & (leaf_up == 0) & (down_leaf > 0) & (area >= roaded_min_km2)
@@ -307,7 +338,8 @@ def extract_leaves(
         logger.info("%d roaded leaves (min %.1f km²)", len(rr), roaded_min_km2)
         for r, c in sorted(zip(rr, rc_), key=lambda x: -area[x]):
             outlets.append((int(r), int(c), "road"))
-            masks[(int(r), int(c))] = catch_mask(r, c)
+        lab = _leaf_labels(outlets, nxt, cells, (h, w))
+    boxes = ndimage.find_objects(lab + 1)  # leaf i: rows / cols of its bounding box
 
     with rasterio.open(dem_path) as src:
         dem = src.read(1)
@@ -315,7 +347,8 @@ def extract_leaves(
     leaves: list[Leaf] = []
     for i, (r, c, kind) in enumerate(outlets):
         lon, lat = transform * (c + 0.5, r + 0.5)
-        m = masks[(r, c)]
+        br, bc = boxes[i]
+        m = lab[br, bc] == i
         leaves.append(
             Leaf(
                 id=i,
@@ -324,7 +357,7 @@ def extract_leaves(
                 lon=float(lon),
                 lat=float(lat),
                 area_km2=float(area[r, c]),
-                polygon=_mask_polygon(m, transform, simplify_deg),
+                polygon=_mask_polygon(m, transform * Affine.translation(bc.start, br.start), simplify_deg),
                 z_outlet=float(dem[r, c]),
                 kind=kind,
             )
@@ -383,9 +416,8 @@ def extract_leaves(
 
     # 5. corridors: every cell in no leaf goes to the first tree-edge cell its
     # flow reaches (pointer doubling down the D8 graph)
-    in_leaf = np.zeros(fdir.shape, bool)
-    for m in masks.values():
-        in_leaf |= m
+    in_leaf = lab >= 0
+    del lab
     edges = list(edge_cells)
     label = np.full(h * w, -1, np.int64)
     for i, e in enumerate(edges):

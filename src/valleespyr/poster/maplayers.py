@@ -127,22 +127,26 @@ def _grid(bounds_km, px_km):
     return (Hd, Wd), tr_m, Affine(px_km, 0, w, 0, -px_km, n)
 
 
-def relief(dem_path: Path, bounds_km, px_km: float = 0.025):
-    """DEM on the L93 grid and a soft relief shade in [0, 1]. Returns (z, shade, affine_km)."""
+def relief(dem_path: Path, bounds_km, px_km: float = 0.025, shade: bool = True):
+    """DEM on the L93 grid and a soft relief shade in [0, 1] (``None`` without
+    ``shade``). Returns (z, shade, affine_km)."""
     import rasterio
     from rasterio.warp import Resampling, reproject
 
-    from ..render.hillshade import compose_relief, shaded_relief
+    from ..render.hillshade import compose_relief, hillshade, slope, sun_vector
 
     shape, tr_m, tr_km = _grid(bounds_km, px_km)
     z = np.full(shape, np.nan, np.float32)
     with rasterio.open(dem_path) as src:
         reproject(rasterio.band(src, 1), z, dst_transform=tr_m, dst_crs="EPSG:2154",
                   resampling=Resampling.bilinear, dst_nodata=np.nan)
-    d = px_km * 1000
-    hs, sl, _c, _s = shaded_relief(z, dx=d, dy=d, sun_azimuth=315, sun_altitude=40, shade_gain=1.2)
-    rel = np.nan_to_num(compose_relief(hs, sl, zenith_weight=0.45), nan=1.0).astype(np.float32)
-    del hs, sl
+    rel = None
+    if shade:  # raking light + zenithal light, no shadow passes
+        d = px_km * 1000
+        hs = hillshade(z, d, d, sun_vector(315, 40), shade_gain=1.2)
+        sl = slope(z, d, d, shade_gain=1.2)
+        rel = np.nan_to_num(compose_relief(hs, sl, zenith_weight=0.45), nan=1.0).astype(np.float32)
+        del hs, sl
     hole = ~np.isfinite(z)
     if hole.all():
         raise ValueError("DEM does not cover the grid")

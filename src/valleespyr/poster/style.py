@@ -150,7 +150,7 @@ def source_bounds(sheet: Sheet, win: Window) -> tuple[float, float, float, float
 def source_texture(bbox, src_b, px: float) -> tuple[np.ndarray, Affine]:
     """Rest-frame texture, 8 channels: 0:3 relief albedo (with faint contours),
     3:6 flat car-map tints, 6 height (m), 7 water."""
-    z, _rel, tex_tr = relief(fetch_dem_s3(bbox), src_b, px_km=px)
+    z, _, tex_tr = relief(fetch_dem_s3(bbox), src_b, px_km=px, shade=False)
     lc = landcover(fetch_worldcover(bbox), src_b, px_km=px, smooth_px=1.5)
     alb = _paint(lc, RELIEF)
     zs = ndimage.gaussian_filter(z, 1.2)
