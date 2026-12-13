@@ -44,3 +44,13 @@ def test_diagram_keeps_the_real_crossings():
         geoms = [LineString(g) for g in dg["edges"] + dg["rivers"]]
         assert sch.crossings(geoms, 0.6 * 0.5) == []
         assert dg["bridges"] == real
+
+
+def test_diagram_keeps_a_loop():
+    # a river loop (around an island) whose two ends are the same bridge
+    road = np.array([[-1.0, 0.0], [1.0, 0.0]])
+    a = np.linspace(0, 2 * np.pi, 60)
+    loop = np.column_stack([0.8 * np.sin(a), 0.5 - 0.5 * np.cos(a)])  # through (0, 0) only
+    for mode in ("simplify", "octi", "bundle"):
+        dg = sch.diagram([road], [1], [loop], mode=mode, km_per_mm=0.5)
+        assert all(len(r) >= 2 for r in dg["rivers"] + dg["edges"])

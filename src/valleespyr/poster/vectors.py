@@ -39,7 +39,7 @@ from .layers import N_ROAD_CLASSES, Layers, rivers_km, road_class
 from .overlays import short
 from .sheet import Sheet, pts_km
 from .spread import _km
-from .style import StyleParams, full_window
+from .style import StyleParams, full_window, road_diagram
 
 logger = logging.getLogger(__name__)
 
@@ -339,9 +339,8 @@ def build(sheet: Sheet, lay: Layers, m: dict, p: StyleParams, km_per_mm: float) 
         top = N_ROAD_CLASSES if p.minor else N_ROAD_CLASSES - 1
         sel = np.nonzero(road_k < top)[0]
         pcs, src = sheet.lines([road_km[i] for i in sel], keep=sheet.not_leaf, return_src=True)
-        dg = sch.diagram(pcs, [int(road_k[sel[s]]) for s in src], sheet.lines(rv, keep=sheet.not_leaf),
-                         mode=p.schema, km_per_mm=km_per_mm, tol_mm=p.tol_mm, radius_mm=p.radius_mm,
-                         max_turn_deg=p.max_turn, reach_mm=p.reach_mm, offset_mm=p.offset_mm)
+        dg = road_diagram(pcs, [int(road_k[sel[s]]) for s in src], sheet.lines(rv, keep=sheet.not_leaf), p,
+                          km_per_mm)
         diagram_edges = dg["edges"]
         rows += [{"id": f"diagram:{i}", "cls": c, "ref": None, "geometry": shapely.LineString(fr.mm(e))}
                  for i, (e, c) in enumerate(zip(dg["edges"], dg["classes"], strict=True)) if len(e) >= 2]

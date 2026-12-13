@@ -86,7 +86,7 @@ class StyleParams:
     branch_share: float = 0.05  # junction land hued per main branch (see branches); 0: one flat fill
     flat_snap: int = 1  # junction land outline on the crack grid: 1 its nodes, 2 half-grid; 0 smoothed
     # road / river diagram on the junction land (see schematic.diagram)
-    schema: str = "none"  # none | simplify | octi | bundle
+    schema: str = "bundle"  # none (the real roads) | simplify | octi | bundle
     minor: bool = False  # keep the minor streets in the diagram
     tol_mm: float = 1.2
     radius_mm: float = 1.5
@@ -409,6 +409,14 @@ def render_raster(sheet: Sheet, bbox, win: Window, p: StyleParams, km_per_mm: fl
 # ------------------------------------------------------------------ overlays
 
 
+def road_diagram(segs: list[np.ndarray], classes: list[int], rivers: list[np.ndarray], p: StyleParams,
+                 km_per_mm: float) -> dict:
+    """The road / river diagram of the junction land (:func:`.schematic.diagram`) with ``p``'s settings."""
+    return sch.diagram(segs, classes, rivers, mode=p.schema, km_per_mm=km_per_mm, tol_mm=p.tol_mm,
+                       radius_mm=p.radius_mm, max_turn_deg=p.max_turn, reach_mm=p.reach_mm,
+                       offset_mm=p.offset_mm)
+
+
 def draw_overlays(ax, sheet: Sheet, lay: Layers, p: StyleParams, km_per_mm: float, *, full: bool):
     """Streams, paths, roads (real or diagram), rivers, places and peaks;
     with ``full`` also the border, col springs, huts, lakes and leaf names."""
@@ -434,15 +442,11 @@ def draw_overlays(ax, sheet: Sheet, lay: Layers, p: StyleParams, km_per_mm: floa
             ls_ = roads(k, keep=sheet.not_leaf)
             segs += ls_
             cls += [k] * len(ls_)
-        dg = sch.diagram(segs, cls, sheet.lines(rivers, keep=sheet.not_leaf), mode=p.schema,
-                         km_per_mm=km_per_mm, tol_mm=p.tol_mm, radius_mm=p.radius_mm,
-                         max_turn_deg=p.max_turn, reach_mm=p.reach_mm, offset_mm=p.offset_mm)
+        dg = road_diagram(segs, cls, sheet.lines(rivers, keep=sheet.not_leaf), p, km_per_mm)
         edges = dg["edges"]
         for e, c in zip(edges, dg["classes"], strict=True):
             road_lines[c].append(e)
         river_lines = sheet.lines(rivers, keep=sheet.in_leaf) + dg["rivers"]
-        logger.info("schema %s: %d road pieces -> %d edges, tol %.0f m", p.schema, len(segs), len(edges),
-                    p.tol_mm * km_per_mm * 1000)
     draw_roads(ax, road_lines, joinstyle="round")
     draw(ax, river_lines, colors=RIVER, linewidths=RIVER_W, capstyle="round", joinstyle="round", zorder=3.5)
 

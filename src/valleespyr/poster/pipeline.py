@@ -205,7 +205,7 @@ def style(m: dict, *, view=None, full: bool = False, px_km: float | None = None,
     over = dict(overrides or {})
     over.setdefault("px_km", str(px_km or (m.get("px_km", 0.025) if full else 0.010)))
     over.setdefault("margin_km", "0" if full else "2")
-    if over.get("schema", "none") != "none":
+    if over.get("schema", StyleParams.schema) != "none":  # a diagram on the junction land: no contours
         over.setdefault("flat", "bands")
     p = style_params(over)
     if not full and view is None:

@@ -51,7 +51,8 @@ valleespyr poster style <map>     raster style study (window or --full)    → <
   - `layers.py`: OSM and IGN layers. Every row has an `osm` id; streams have `src`.
   - `style.py`: `StyleParams`, `render_raster`, `render`.
   - `overlays.py`: matplotlib drawing helpers.
-  - `schematic.py`: the road and river diagram (`diagram`, `snap_to_vertex`).
+  - `schematic.py`: the road and river diagram (`node_together`, `untangle`, `diagram`, `snap_to_vertex`);
+    `style.road_diagram` calls it with the style params, for the raster study and the vectors.
   - `vectors.py`: `build` and `write`.
   - `labels.py`: `place` and `load_patches`.
   - `leafrelief.py`: `render` (the leaves' relief raster, by blocks) and `render_block`.
@@ -96,12 +97,16 @@ valleespyr poster style <map>     raster style study (window or --full)    → <
 - **Shadows:** each leaf's rim is swept away from the sun. The length at each rim vertex is
   `(lift + vs·(z − z_outlet)) / tan(alt)`, capped at 8 km. Leaf-on-leaf shadows are not modelled.
 
-### Road / river diagram (`schematic.diagram`, `schema=simplify|octi|bundle`)
+### Road / river diagram (`schematic.diagram`, `schema`)
+
+- **Default `schema=bundle`** (the metro style): the junction land shows the diagram, the leaves the
+  real roads. `schema=none` brings back the real roads everywhere; `simplify` and `octi` are the other
+  variants.
 
 - **One noded network:** roads and rivers are noded together (`node_together`). Every bridge (a river
   meeting a road) is an end of the edges on both sides, and generalisation keeps edge ends, so bridges
   never move.
-- **No crossing the ground does not have:** after generalising, any two edges that cross elsewhere, or
+- **No crossing the ground does not have (`untangle`):** after generalising, any two edges that cross elsewhere, or
   overlap for more than `node_mm` (0.6 mm), fall back a level (half the tolerance, down to the original
   line after 4 halvings). The less important line gives way: a river before a road, a minor road before a
   major one. Touching within `node_mm` of a shared node (two lines leaving it along the same 45° leg) is
@@ -192,7 +197,7 @@ ray-march and savefig. The solve is not the problem.
 - **Neste bbox:** it clips the catchment on its east edge. One leaf touches the last grid column.
 - **Same-name places:** two labels read "Cazaux-Debat" near Avajan / Ris. It may be a duplicate place in
   OSM; check.
-- **Diagram (`schema=octi|bundle`):**
+- **Diagram:**
   - bridges are consistent (`schematic.node_together` + fallback, see below), but a river hugging a road
     falls back to its detailed line between its bridges, wiggly beside the clean road; the planned
     fix is shared edges with offsets;
