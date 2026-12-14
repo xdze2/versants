@@ -56,6 +56,20 @@ The largest sheet so far runs from Tarbes to Andorra and covers four rivers
 2. **Fracture.** The catchment is meshed and solved as an elastic sheet. It
    cracks along the ridges between leaves and stays tied where water, roads
    or paths cross.
+
+   The mesh is a regular grid of 150 m cells, two triangles each. It is
+   solved as-rigid-as-possible: the leaves stay rigid, and the junction land
+   may stretch (up to ×3). Crack faces are pushed apart, and each col is a
+   spring across its crack.
+
+   ![The Neste mesh at rest and solved: ridges (red) crack open, cols (green) stay tied](docs/images/neste_mesh_overview.png)
+
+   ![Close-up of the triangles: rigid leaves, stretched valley floor, open cracks](docs/images/neste_mesh_zoom.png)
+
+   ![Local stretch: ×1 in the leaves, up to ×3 in the junction land](docs/images/neste_mesh_stretch.png)
+
+   `uv run python tools/mesh_figures.py <map> docs/images` redraws these
+   figures from a built map.
 3. **Vectors and relief.** Every layer is placed on the page in millimetres:
    - streams from IGN BD TOPO, with OSM where IGN has none;
    - roads, paths, peaks and huts from OSM;

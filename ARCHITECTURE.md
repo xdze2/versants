@@ -219,3 +219,5 @@ ray-march and savefig. The solve is not the problem.
 - Image checks: downscale or crop the PNGs with PIL. Set `Image.MAX_IMAGE_PIXELS=None` for the big ones.
 - Generated outputs live in `build/` (gitignored).
 - `tools/cdp.py` checks a web map headless (console errors, screenshot): `python tools/cdp.py URL [seconds] [shot.png]`.
+- `tools/mesh_figures.py` draws the fracture mesh figures (rest vs solved, close-up, stretch) from a built map:
+  `uv run python tools/mesh_figures.py <map> docs/images`.
